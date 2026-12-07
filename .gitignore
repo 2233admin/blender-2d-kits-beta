@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.blend1
+blender2dkits/tests/*/out/
+oneshot-studio/inputs/*
+!oneshot-studio/inputs/.gitkeep
+oneshot-studio/project/*
+!oneshot-studio/project/.gitkeep
+oneshot-studio/assets/fonts/*.ttf
+oneshot-studio/assets/fonts/*.otf
+oneshot-studio/assets/fonts/*.ttc
+oneshot-studio/assets/fonts/*.woff*

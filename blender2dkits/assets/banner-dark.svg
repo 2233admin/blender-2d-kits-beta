@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 220" width="960" height="220" fill="none">
+  <rect width="960" height="220" rx="24" fill="#0F1014"/>
+  <rect x="1" y="1" width="958" height="218" rx="23" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="2"/>
+
+  <!-- Embedded Final Play-Tetrahedron Mark -->
+  <g transform="translate(30, 24) scale(0.336)">
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="#121215"/>
+  <rect x="25.5" y="25.5" width="461" height="461" rx="110.5" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="3"/>
+  <polygon points="124.0,114.0 394.0,256.0 208.0,256.0" fill="#FFFFFF" fill-opacity="0.024"/>
+  <path d="M 178.0 204 L 230.0 256 L 178.0 308" stroke="#475569" stroke-width="31" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 211.0 204 L 263.0 256 L 211.0 308" stroke="#121215" stroke-width="39" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 211.0 204 L 263.0 256 L 211.0 308" stroke="#94A3B8" stroke-width="31" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 244.0 204 L 296.0 256 L 244.0 308" stroke="#121215" stroke-width="39" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 244.0 204 L 296.0 256 L 244.0 308" stroke="#F8FAFC" stroke-width="31" stroke-linecap="round" stroke-linejoin="round"/>
+  <polygon points="124.0,114.0 394.0,256.0 124.0,398.0" stroke="#E2E8F0" stroke-opacity="0.88" stroke-width="4.2" stroke-linejoin="round"/>
+  <g stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="124.0" y1="114.0" x2="208.0" y2="256.0"/>
+    <line x1="124.0" y1="398.0" x2="208.0" y2="256.0"/>
+    <line x1="208.0" y1="256.0" x2="394.0" y2="256.0"/>
+  </g>
+  <rect x="256" y="317" width="80" height="36" rx="18" fill="#121215"/>
+  <rect x="260" y="321" width="72" height="28" rx="14" fill="#FF4D1A"/>
+  </g>
+
+  <!-- Title Lockup -->
+  <text x="234" y="96" fill="#F8FAFC" font-family="Segoe UI, Inter, -apple-system, sans-serif" font-size="44" font-weight="800" letter-spacing="-0.8">
+    Blender 2D Kits
+  </text>
+  <rect x="594" y="59" width="122" height="36" rx="18" fill="#FF4D1A" fill-opacity="0.16" stroke="#FF4D1A" stroke-opacity="0.52" stroke-width="1.5"/>
+  <text x="655" y="83" text-anchor="middle" fill="#FF6B42" font-family="Consolas, JetBrains Mono, monospace" font-size="17" font-weight="700">
+    for Agent
+  </text>
+
+  <text x="236" y="139" fill="#94A3B8" font-family="Segoe UI, Inter, -apple-system, sans-serif" font-size="19" font-weight="500">
+    2D motion graphics in Blender · Python scripts and editable layers
+  </text>
+  <text x="236" y="174" fill="#64748B" font-family="Consolas, JetBrains Mono, monospace" font-size="13.2" font-weight="600" letter-spacing="0.4">
+    HEADLESS · 17 BLEND MODES · 62 TEST SUITES · 242 FX TRANSLATIONS · GPL-3.0-or-later
+  </text>
+</svg>

@@ -1,0 +1,38 @@
+# Blender 2D Kits for Agent.
+#
+# This is a package that RUNS INSIDE BLENDER (it imports bpy). Blender 5.3 brings its own Python (3.13) and numpy, so
+# `pip install` is NOT how you use it: put the folder's parent on sys.path in a script run with
+# `blender -b --factory-startup --python script.py` (see docs/install.md). Installing it with pip into a normal Python is
+# only useful for tooling: editor completion (the `ide` extra adds Blender API stubs), linting, building a wheel.
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "blender2dkits"
+version = "0.1.0"
+description = "Layered 2D motion graphics in native Blender (headless), driven by scripts and made for coding agents."
+readme = "README.md"
+requires-python = ">=3.13"          # Blender 5.3 bundles Python 3.13
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+dependencies = []                   # bpy and numpy come from the Blender that runs the package; do not pip-install them for it
+classifiers = [
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Graphics",
+    "Environment :: Plugins",
+]
+
+[project.optional-dependencies]
+review = ["numpy>=2.0", "opencv-python-headless>=4.8", "pillow>=10"]
+ide = ["numpy>=2.0", "fake-bpy-module-latest"]    # completion / linting only; never used at run time
+
+[tool.setuptools]
+packages = ["blender2dkits", "blender2dkits.review", "blender2dkits.kits"]
+package-dir = {"blender2dkits" = ".", "blender2dkits.review" = "review", "blender2dkits.kits" = "kits"}
+
+[project.entry-points."blender2dkits.plugins"]
+reion = "blender2dkits.kits.reion"
+
+[tool.setuptools.package-data]
+"blender2dkits.review" = ["prompts/*.md"]
