@@ -407,6 +407,7 @@ def _hue_curves_fx(g, img, p, ctx):
 # =================================================================================================== halation
 
 _HAL_MODES = ('screen', 'add')
+_HAL_OUTPUTS = ('composite', 'halation_only')
 
 
 @fx.register('halation', 'comp',
@@ -417,11 +418,14 @@ _HAL_MODES = ('screen', 'add')
               Param('color', HALATION_COLOR, '', (None, None), 'halation tint, straight sRGB (red-orange by default)',
                     keyable=False, type='color'),
               Param('mode', 'screen', '', (None, None), "'screen' (o + g - o g) or 'add' (clamp(o + g))", keyable=False,
-                    type='data', normalize=_choice('mode', _HAL_MODES))],
+                    type='data', normalize=_choice('mode', _HAL_MODES)),
+              Param('output', 'composite', '', (None, None), "'composite' (default: the glow on the picture) or 'halation_only' "
+                    "(the glow alone, premultiplied, on transparent: grade it, mask it, or put it on another layer yourself)",
+                    keyable=False, type='data', normalize=_choice('output', _HAL_OUTPUTS))],
              'Resolve Halation (film: light scattered back through the red layer glows red-orange around highlights, most '
              'visible on the dark side of an edge). m = clamp((L - threshold) / softness) on the straight luma; h = gaussian(m * '
              'alpha, spread) (premultiplied mask); gA = clamp(h * strength * color.a), glow = (gA * color.rgb, gA); '
-             "out = screen(original, glow) on premultiplied RGBA ('add': clamp(o + g)).")
+             "out = screen(original, glow) on premultiplied RGBA ('add': clamp(o + g)); output 'halation_only' returns the glow alone.")
 def _halation_fx(g, img, p, ctx):
     m = fx._M(g)
     k = p['strength']
@@ -439,6 +443,8 @@ def _halation_fx(g, img, p, ctx):
     col = p['color']
     gA = m('MULTIPLY', h, m('MULTIPLY', k, col[3]), clamp=True)
     glow = [m('MULTIPLY', gA, col[i]) for i in range(3)] + [gA]
+    if p['output'] == 'halation_only':
+        return g.join_color(*glow)
     o = (r, gg, b, a)
     if p['mode'] == 'add':
         out = [m('ADD', oc, gc, clamp=True) for oc, gc in zip(o, glow)]

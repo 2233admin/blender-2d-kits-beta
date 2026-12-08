@@ -5,10 +5,13 @@
     ink.key('threshold', -0.22, 1, curve='ease-in')
     ink.key('threshold', 1.22, 40)
     # Fog: sharpness=1 and dissolve_uv={'speed': (.015, .01)}.
-    # Burning paper: rim_color='#ff6a00', rim_width=.08, rim_intensity=2, then fx.glow.
-    # rim_width sets the grey-level band width; rim_intensity scales its target RGB.
-    # Energy: cyan rim with a scrolling flow map and disturb_strength=(.03, .02).
+    # Burning paper: rim_color=<a light tone of YOUR palette>, rim_width=.08, rim_intensity=2, rim_blend='add' (the rim brightens
+    # instead of replacing the paper colour); add a glow only if the palette wants it: fx.glow(..., mode='add', color=<palette colour>).
+    # rim_width sets the grey-level band width; rim_intensity scales its target RGB. The rim colour is YOURS to pick: take it from
+    # the picture's own palette (its accent / highlight), not a fixed orange or cyan.
+    # Energy: a rim in the palette's accent with a scrolling flow map and disturb_strength=(.03, .02).
     # Directional reveal: use a ramp, sharpness=17.7 and animate threshold down.
+    # The dissolve goes on any layer or group (fx.add / dissolve_layer on a Layer or a Group).
 """
 import hashlib
 import os
@@ -19,8 +22,12 @@ from . import core, fx, readback
 from .distortfx import _Ar, _map_uv, _static_zero
 from .wipes import _apply, _box, _box_kw, _coords, _num, _P_box
 
-__all__ = ['dissolve_layer', 'IDS', 'SOFT_HALF_WIDTH']
+__all__ = ['dissolve_layer', 'IDS', 'SOFT_HALF_WIDTH', 'RIM_BLENDS']
 IDS = ('dissolve',)
+RIM_BLENDS = ('replace', 'add', 'screen', 'multiply')
+"""`rim_blend=` of the dissolve rim (index = the stored `rim_blend` value): 'replace' (default) pulls the colour in the rim band toward
+rim_color * rim_intensity; 'add' adds that light (premultiplied, clamped to the alpha); 'screen' screens it over the colour;
+'multiply' tints the colour by rim_color (rim_intensity as the strength of the tint)."""
 SOFT_HALF_WIDTH = .22
 _SLOTS = ('dissolve', 'mask', 'disturb')
 _MAPS = {}
@@ -82,7 +89,7 @@ def _factory(dissolve, mask=None, disturb=None, box=None, disturb_strength=None,
         raise ValueError('dissolve needs a texture')
     if disturb_strength is not None:
         kw['disturb_strength_u'], kw['disturb_strength_v'] = disturb_strength
-    for key, names in [('dissolve_channel', ('r', 'g', 'b', 'a', 'luma')), ('mask_mode', ('max', 'r'))]:
+    for key, names in [('dissolve_channel', ('r', 'g', 'b', 'a', 'luma')), ('mask_mode', ('max', 'r')), ('rim_blend', RIM_BLENDS)]:
         if isinstance(kw.get(key), str):
             kw[key] = names.index(kw[key].lower())
     return dict(**kw, **_box_kw(box))
@@ -188,9 +195,20 @@ def _build(g, img, p, ctx):
         weight = ar.mul(weight, ar('LESS_THAN', 0, width))
         channels = g.split_color(img)
         join = g.node('CompositorNodeCombineColor', 'Premultiplied rim')
+        mode = p['rim_blend']
         for i, c in enumerate(p['rim_color'][:3]):
             target = ar.mul(channels[3], ar.mul(c, intensity))
-            core.put(g.tree, join.inputs[i], ar.add(channels[i], ar.mul(weight, ar.sub(target, channels[i]))))
+            if mode == 1:                                  # add: premultiplied light on top, never above the alpha
+                value = ar('MINIMUM', ar.add(channels[i], ar.mul(weight, target)), channels[3])
+            elif mode == 2:                                # screen: c + t - c t / alpha  (premultiplied screen), blended by the rim weight
+                t = ar.mul(weight, target)
+                value = ar.sub(ar.add(channels[i], t), ar.div(ar.mul(channels[i], t), ar('MAXIMUM', channels[3], 1e-6)))
+            elif mode == 3:                                # multiply: tint by the rim colour, strength = rim_intensity
+                tint = ar.add(1.0, ar.mul(weight, ar.mul(ar.sub(c, 1.0), intensity)))
+                value = ar.mul(channels[i], ar('MAXIMUM', tint, 0.0))
+            else:
+                value = ar.add(channels[i], ar.mul(weight, ar.sub(target, channels[i])))
+            core.put(g.tree, join.inputs[i], value)
         core.put(g.tree, join.inputs[3], channels[3])
         img = join.outputs[0]
     return _apply(g, img, cov)
@@ -207,6 +225,8 @@ def _register_all():
     params = [P('threshold', 0.), P('sharpness', 1., range=(0, None)),
               P('rim_width', 0., range=(0, None)), P('rim_intensity', 1., range=(0, None)),
               P('rim_color', (0, 0, 0, 0), keyable=False, type='color'),
+              P('rim_blend', 0, '', (0, 3), "how the rim meets the layer: 0 'replace' (default), 1 'add', 2 'screen', 3 'multiply'",
+                keyable=False, type='int'),
               P('time_origin', 0., 'frames', keyable=False),
               P('dissolve_channel', 0, range=(0, 4), type='int', keyable=False),
               P('mask_mode', 0, range=(0, 1), type='int', keyable=False),
@@ -220,7 +240,8 @@ def _register_all():
                    P(slot + '_srgb', 0, range=(0, 1), keyable=False, type='int')]
         for part, default, unit in [('scale', 1., ''), ('offset', 0., 'UV'), ('speed', 0., 'UV/s')]:
             params.extend(P(f'{slot}_{part}_{axis}', default, unit, keyable=(part == 'offset')) for axis in 'uv')
-    fx.register('dissolve', 'comp', params + _P_box(), 'Texture threshold dissolve with mask, flow and coloured rim.',
+    fx.register('dissolve', 'comp', params + _P_box(), 'Texture threshold dissolve with mask, flow and coloured rim (rim_color is yours to pick from the palette; rim_blend replace / add / '
+                'screen / multiply). Goes on any layer or group; the dissolve itself only multiplies the alpha.',
                 factory=_factory)(_build)
 
 
@@ -229,7 +250,7 @@ if not all(i in fx.registry() for i in IDS):
 
 
 def dissolve_layer(target_or_main_tex, *, dissolve_tex, mask_tex=None, disturb_tex=None,
-                   threshold=0, sharpness=1, rim_color=None, rim_width=0, rim_intensity=1,
+                   threshold=0, sharpness=1, rim_color=None, rim_width=0, rim_intensity=1, rim_blend='replace',
                    disturb_strength=(0, 0), dissolve_uv=None, mask_uv=None, disturb_uv=None,
                    invert=False, dissolve_channel='r', mask_mode='max', srgb=None,
                    name=None, rect=None, z=1, box=None):
@@ -259,7 +280,7 @@ def dissolve_layer(target_or_main_tex, *, dissolve_tex, mask_tex=None, disturb_t
             options[f'{slot}_{key}'] = value
     effect = fx.dissolve(dissolve_tex, mask_tex, disturb_tex, box=box, threshold=threshold, sharpness=sharpness,
                          rim_color='transparent' if rim_color is None else rim_color, rim_width=rim_width,
-                         rim_intensity=rim_intensity, disturb_strength=disturb_strength, time_origin=scene.frame_start,
+                         rim_intensity=rim_intensity, rim_blend=rim_blend, disturb_strength=disturb_strength, time_origin=scene.frame_start,
                          invert=invert, dissolve_channel=dissolve_channel, mask_mode=mask_mode, **options)
     if not existing:
         if isinstance(target, bpy.types.Image):

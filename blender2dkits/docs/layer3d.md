@@ -23,7 +23,8 @@ scene_layer(name, rect, build, *, params=None, frames=None, engine='EEVEE',
             cache_dir=None, cache_token=None, z=1, opacity=1, blend='normal',
             effects=None, collection=None, blur=None, soft=None)
 register_builder(name, build, *, version=1)
-camera_dolly_zoom(frames, distances, *, target, lens=50)
+camera_dolly_zoom(frames, distances, *, target, lens=50, curve=None)
+camera_zoom(frames, lenses, *, position, target, curve='cinema', optical=True, step=1)
 ```
 
 The bake happens during the call. The private scene uses the main timeline and fps. The result is a normal sequence on a plane, with a `core.Layer` handle for masks, groups and animation. The main orthographic camera stays in place. `rect=(left, top, width, height)` positions the layer in frame pixels. The sequence resolution is the rounded width and height, at least four pixels per dimension. Transparent film preserves coverage in the RGBA PNGs. Set `film_transparent=False` for an opaque background.
@@ -40,7 +41,24 @@ Pass a callable directly, or register one and pass its name. Named builders can 
 | `lens`, `sensor` | Focal length and horizontal sensor width in mm. Defaults are 50 and 36. |
 | `focus_distance`, `f_stop` | Supplying focus distance in px enables depth of field. Default aperture is f/2.8. |
 
-Every field accepts a constant or a map such as `{"1": 30, "24": 55}`. Camera and builder tracks use linear interpolation, holding the end values outside the keys. The target is a tracked object, so aim follows a moving target between keys. For a dolly zoom, pass `camera_dolly_zoom([1, 24], [400, 800], target=[240, 120, 0], lens=36)` as the camera. It returns editable position and lens keys, starting at 36 mm and ending at 72 mm. Their ratio holds subject size throughout the move. Objects on other depth planes change scale.
+Every field accepts a constant or a map such as `{"1": 30, "24": 55}`. Camera and builder tracks use linear interpolation, holding the end values outside the keys. A camera dict also takes `curve`, which replaces linear with an easing curve on every keyed camera field; see "Camera curves" below. The target is a tracked object, so aim follows a moving target between keys. For a dolly zoom, pass `camera_dolly_zoom([1, 24], [400, 800], target=[240, 120, 0], lens=36)` as the camera. It returns editable position and lens keys, starting at 36 mm and ending at 72 mm. Their ratio holds subject size throughout the move. Objects on other depth planes change scale.
+
+## Camera curves（运镜曲线）
+
+3D 镜头别手写 smoothstep 逐帧打关键帧，也别只用匀速。相机字典里加 `curve`，`position`、`target`、`lens` 等所有打了关键帧的字段都走这条曲线：
+
+```python
+cam = layer3d.camera_dolly_zoom([1, 73], [400, 800], target=[240, 120, 0], lens=36, curve='cinema')
+layer = layer3d.scene_layer('Move', rect, 'cards', camera=cam, frames=(1, 73))
+```
+
+- `curve` 写 `curves.PRESETS` 里的名字、Blender 原生名、4 元组、`cubic-bezier(...)`。运镜推荐 `cinema`（速度峰在 t = 0.375，起步速度 0，长收尾）、`cinema-push`（峰 0.334）、`cinema-long`（峰 0.411），56–120 帧（60 fps），数字见 `docs/curves.md`。
+- 多个关键帧时 `curve` 可以是一个列表，每段一个；要只给部分字段加曲线，写成 `{'position': 'cinema', 'lens': None}` 这样的字典（没列出的字段保持线性）。
+- 默认（不写 `curve`）仍是线性关键帧，已有渲染和缓存不变。`curve` 进入输入哈希，换曲线会重新烘。
+- 希区柯克变焦（`camera_dolly_zoom`）在任何曲线下主体大小都守恒：位置和焦距在每段里是同一条曲线的仿射函数，`lens / 距离` 的比值不变。
+- 只变焦不动机位用 `camera_zoom(frames, lenses, position=, target=, curve='cinema')`：默认 `optical=True`，让 `1/lens` 走曲线，逐帧写线性关键帧（`step` 控制间隔）。
+  24 mm 推到 50 mm 时，直接插值 `lens` 在前 25% 时间里已经走完 37% 的视场角变化，按 1/lens 是 22%。`optical=False` 才是 `lens` 本身走曲线，此时返回的字典里带 `curve`。
+- 在自己的 3D 场景里（不经 `scene_layer`），用 `anim.ease(camera_object, 'location', keys, 'cinema')` 和 `anim.ease_lens(camera, keys, 'cinema')`，见 `docs/anim.md`。
 
 ## Custom light materials
 

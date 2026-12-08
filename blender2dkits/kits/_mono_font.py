@@ -3,10 +3,16 @@
 
 NumPy is the ONLY dependency so every technique module runs identically in
 plain Python and Blender background Python (without Pillow or OS font files).
+
+Supported characters (``SUPPORTED_CHARS``): space ``. , : - _ + = * / # % @ " ( ) > <``, digits ``0-9`` and
+letters ``A-Z``. Lower-case letters are drawn as upper case (``upper=True``). Everything else (``! ? [ ] | ; ' &``,
+accents, CJK, emoji) has no glyph: ``draw_text_mono(..., on_missing='skip')`` (the default) leaves it out silently and
+keeps the pen advance, ``'warn'`` also warns, ``'raise'`` raises ``ValueError``. Use ``unsupported_chars(text)`` to check
+a string first, or ``blender2dkits.text`` for real fonts.
 """
 import numpy as np
 
-__all__ = ['FONT_5X7', 'draw_text_mono', 'build_ascii_atlas']
+__all__ = ['FONT_5X7', 'SUPPORTED_CHARS', 'unsupported_chars', 'draw_text_mono', 'build_ascii_atlas']
 
 # Compact 5x7 uppercase + digits + common technical punctuation bitmaps
 _RAW_GLYPHS = {
@@ -81,8 +87,39 @@ def build_ascii_atlas(chars=" .:-=+*#%@MWB08@"):
     return out
 
 
-def draw_text_mono(canvas, x, y, text, color, *, scale=1, line_gap=2):
-    """Draw multi-line monospace bitmap text directly onto float32 [0,1] or uint8 HxWx3 canvas."""
+SUPPORTED_CHARS = ''.join(sorted(FONT_5X7))
+
+
+def unsupported_chars(text, *, upper=True):
+    """Sorted string of the characters in ``text`` that ``draw_text_mono`` has no glyph for (newlines are ignored)."""
+    seen = set()
+    for ch in str(text):
+        if ch in '\r\n':
+            continue
+        if FONT_5X7.get(ch.upper() if upper else ch) is None:
+            seen.add(ch)
+    return ''.join(sorted(seen))
+
+
+def draw_text_mono(canvas, x, y, text, color, *, scale=1, line_gap=2, alpha=1.0, on_missing='skip', upper=True):
+    """Draw multi-line monospace bitmap text directly onto float32 [0,1] or uint8 HxWx3 canvas.
+
+    The glyphs overwrite the canvas pixels (``alpha=1``, the default) or blend with it: ``alpha`` 0..1 mixes ``color``
+    over what is there (0.4 = a 40 % tint). The cell is ``6*scale`` px wide and ``(7+line_gap)*scale`` px tall per line.
+    ``on_missing``: ``'skip'`` (default; characters without a glyph are left out, see ``SUPPORTED_CHARS``), ``'warn'`` or
+    ``'raise'``. ``upper``: draw lower case as upper case (the font has only capitals).
+    """
+    if on_missing not in ('skip', 'warn', 'raise'):
+        raise ValueError(f"on_missing must be 'skip', 'warn' or 'raise' (got {on_missing!r})")
+    bad = unsupported_chars(text, upper=upper) if on_missing != 'skip' else ''
+    if bad:
+        msg = (f'draw_text_mono: no glyph for {bad!r}; supported characters are {SUPPORTED_CHARS!r} '
+               f'(lower case is drawn as upper case)')
+        if on_missing == 'raise':
+            raise ValueError(msg)
+        import warnings
+        warnings.warn(msg, RuntimeWarning, stacklevel=2)
+    a = max(0.0, min(1.0, float(alpha)))
     h, w = canvas.shape[:2]
     is_u8 = canvas.dtype == np.uint8
     col = np.asarray(color, dtype=np.float32)
@@ -97,7 +134,7 @@ def draw_text_mono(canvas, x, y, text, color, *, scale=1, line_gap=2):
         cy = int(y) + line_idx * step_y
         for ch_idx, ch in enumerate(line):
             cx = int(x) + ch_idx * step_x
-            bmp = FONT_5X7.get(ch.upper())
+            bmp = FONT_5X7.get(ch.upper() if upper else ch)
             if bmp is None or not bmp.any():
                 continue
             if scale > 1:
@@ -111,4 +148,8 @@ def draw_text_mono(canvas, x, y, text, color, *, scale=1, line_gap=2):
                 continue
             mask = glyph[y0 - cy:y1 - cy, x0 - cx:x1 - cx] > 0.5
             patch = canvas[y0:y1, x0:x1]
-            patch[mask] = col.astype(canvas.dtype) if is_u8 else col
+            if a >= 0.999:
+                patch[mask] = col.astype(canvas.dtype) if is_u8 else col
+            else:
+                mixed = patch[mask].astype(np.float32) * (1.0 - a) + col * a
+                patch[mask] = np.rint(mixed).astype(np.uint8) if is_u8 else mixed

@@ -2,7 +2,7 @@
 
 原作 -Ethfe-，公开版 1920 × 1080、30 fps、497 帧。下文帧号从 0 开始，表中末帧包含在内。[原片](https://www.bilibili.com/video/BV18ZtHzwEFz/)
 
-时间表记录画面中可见的关系。各行给出的 Blender 实施路线供新作品复用。原作者的图层、蒙版和曲线未知。复刻工程采用矢量转绘，画廊透视保存在采样几何里。
+时间表记录画面中可见的关系。各行给出的 Blender 实施路线供新作品复用；参数里的 `ink` 是原片取值（颜色标签），新作品请用 `editorial_motion.plan(..., palette={...})` 映射到自己的色板，不要照抄。原作者的图层、蒙版和曲线未知。复刻工程采用矢量转绘，画廊透视保存在采样几何里。
 
 参数来自三处：叶操作的默认值、手法步骤的覆盖值、镜头实例的覆盖值。实测值另列在证据栏。未单独量过的子手法使用所在镜头的观察区间。
 
@@ -134,9 +134,9 @@
 - F040–068　`page`　把主体框、落位框与到达帧转换为相机关键帧。　`pullback=0, tolerance_px=0.5`
   实测 `brush_left_x`，单位 px，测量画布 [384, 216]，数据 `[[60, 131], [64, 80], [68, 78]]`。
 - F060–091　`divider`　指定端点与线宽，另行安排文字边距。　`orientation=vertical`
-- F061–066　`row1`　矩形随层移动，左边固定，宽度从零增到字框宽。　`direction=left-to-right`
-- F062–073　`row2`　矩形随层移动，左边固定，宽度从零增到字框宽。　`direction=left-to-right`
-- F065–076　`row3`　矩形随层移动，左边固定，宽度从零增到字框宽。　`direction=left-to-right`
+- F061–066　`row1`　矩形随层移动，起始边固定，沿 direction 的尺寸从零增到字框尺寸；默认左边固定、向右展开，曲线默认 ease-out，可改。　`direction=left-to-right, curve=ease-out`
+- F062–073　`row2`　矩形随层移动，起始边固定，沿 direction 的尺寸从零增到字框尺寸；默认左边固定、向右展开，曲线默认 ease-out，可改。　`direction=left-to-right, curve=ease-out`
+- F065–076　`row3`　矩形随层移动，起始边固定，沿 direction 的尺寸从零增到字框尺寸；默认左边固定、向右展开，曲线默认 ease-out，可改。　`direction=left-to-right, curve=ease-out`
 - F066–090　`travel1`　按左上原点与宽高重建每个连续可见区间。　`tolerance_px=0.35`
   实测 `line_left_x`，单位 px，测量画布 [1920, 1080]，数据 `[[76, 1094], [79, 1056]]`。
 - F073–090　`travel2`　按左上原点与宽高重建每个连续可见区间。　`tolerance_px=0.35`
@@ -150,9 +150,9 @@
 - F421–453　`brush`　分别设两层的 z 后编组；编组本身不计算遮挡次序。　`front=type, back=ink`
 - F421–453　`page`　把主体框、落位框与到达帧转换为相机关键帧。　`pullback=0, tolerance_px=0.5`
 - F421–453　`divider`　指定端点与线宽，另行安排文字边距。　`orientation=vertical`
-- F421–426　`row1`　矩形随层移动，左边固定，宽度从零增到字框宽。　`direction=left-to-right`
-- F422–433　`row2`　矩形随层移动，左边固定，宽度从零增到字框宽。　`direction=left-to-right`
-- F425–436　`row3`　矩形随层移动，左边固定，宽度从零增到字框宽。　`direction=left-to-right`
+- F421–426　`row1`　矩形随层移动，起始边固定，沿 direction 的尺寸从零增到字框尺寸；默认左边固定、向右展开，曲线默认 ease-out，可改。　`direction=left-to-right, curve=ease-out`
+- F422–433　`row2`　矩形随层移动，起始边固定，沿 direction 的尺寸从零增到字框尺寸；默认左边固定、向右展开，曲线默认 ease-out，可改。　`direction=left-to-right, curve=ease-out`
+- F425–436　`row3`　矩形随层移动，起始边固定，沿 direction 的尺寸从零增到字框尺寸；默认左边固定、向右展开，曲线默认 ease-out，可改。　`direction=left-to-right, curve=ease-out`
 - F426–452　`travel1`　按左上原点与宽高重建每个连续可见区间。　`tolerance_px=0.35`
 - F433–452　`travel2`　按左上原点与宽高重建每个连续可见区间。　`tolerance_px=0.35`
 - F436–452　`travel3`　按左上原点与宽高重建每个连续可见区间。　`tolerance_px=0.35`

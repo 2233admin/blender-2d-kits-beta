@@ -39,7 +39,7 @@ no external process) and a few pixels of layout drift are acceptable. Switching 
 |---|---|---|
 | `name` | string | object name; base of the PNG file name |
 | `text` | string | `\n` starts a new line (curved text: line breaks become spaces) |
-| `font` | alias, file name, or absolute path | aliases: `Barlow` (Bold), `Barlow SemiBold`, `Barlow Black`, `DINish`, `DINish Black`, `IBM Plex Mono`, `IBM Plex Mono SemiBold`, `Segoe UI`, `Segoe UI Bold`, `Times New Roman` (`Times New Roman Bold`), `Microsoft YaHei` (`YaHei`), `Microsoft YaHei Bold`. A file name is searched in `BLENDER2DKITS_FONT_DIRS` and the system font folders. blender2dkits ships no fonts: users borrow installed ones or add a folder (for example another program's fonts) with `BLENDER2DKITS_FONT_DIRS`. Family and weight for the raster engine are read from the font file. |
+| `font` | alias, file name, or absolute path | aliases: `Barlow` (= `Barlow Bold`), `Barlow SemiBold`, `Barlow Black`, `DINish`, `DINish Black`, `DINish Expanded` (`... Black`, `... Regular`), `IBM Plex Mono`, `IBM Plex Mono SemiBold`, `Inter` (`Inter Bold`), `Segoe UI`, `Segoe UI Bold`, `Times New Roman` (`Times New Roman Bold`), and for Chinese `Noto Sans SC`, `OPlus Sans` (`OPlus Sans Bold` / `Medium` / `Regular`), `Microsoft YaHei` (`YaHei`, `Microsoft YaHei Bold`). **Font rule for display / title type:** do not use YaHei (the two aliases stay only as a fallback), SimHei / Heiti, DengXian, any STxxx (Huawen) face, or any Song / Kai / FangSong style; pick a modern face (`OPlus Sans`, `Noto Sans SC`, `DINish Expanded`, `Inter`) that fits the picture. The aliases are file names, nothing is shipped: a face is found only if its file is in a font folder (see below), so a missing one raises an error naming the file. A file name is searched in `BLENDER2DKITS_FONT_DIRS` and the system font folders. blender2dkits ships no fonts: users borrow installed ones or add a folder (for example another program's fonts) with `BLENDER2DKITS_FONT_DIRS`. Family and weight for the raster engine are read from the font file. |
 | `size_px` | px | font size (em) in output pixels |
 | `x`, `y` | px, origin top-left, y down | the anchor point (see `anchor`; default: baseline origin of the first line). The object location is the anchor (`x*0.01`, `-y*0.01`). |
 | `color` | anything `core.rgba` takes (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, CSS names, `rgb()` / `rgba()`, `hsl()` / `hsla()`, `transparent`), or tuple (floats 0..1 or ints 0..255) | CSS sRGB code values, stored as 8-bit `#rrggbbaa` |
@@ -243,7 +243,7 @@ Not supported (raise `ValueError`): reveal with `curve`, with `body`, with the n
 `every` 可以是小数（0.5 = 一帧两块）。
 
 ```python
-g = text.glyph_layers("title", "喵喵喵，喵喵喵", "Microsoft YaHei", 64, x=960, y=540, anchor="ink-center")
+g = text.glyph_layers("title", "喵喵喵，喵喵喵", "OPlus Sans", 64, x=960, y=540, anchor="ink-center")
 
 def pop(o, f, k):
     core.key_opacity(o, 0.0, f - 1)
@@ -303,7 +303,7 @@ from blender2dkits import text
 text.set_raster_dir("out/text")
 title = text.text_layer("title", "Hello Barlow", "Barlow", 44, x=30, y=70, color="#f2f2f2", tracking=1)
 label = text.text_layer("label", "LABEL 0123", "IBM Plex Mono", 22, x=30, y=120, color="#9fd0ff")
-cn    = text.text_layer("cn", "你好，世界", "Microsoft YaHei", 40, x=30, y=190, color="#ffd166")
+cn    = text.text_layer("cn", "你好，世界", "OPlus Sans", 40, x=30, y=190, color="#ffd166")
 arc   = text.text_layer("arc", "CURVED LINE OF TEXT", "Barlow", 26, x=400, y=250, color="#ff7a90", tracking=2,
                         curve=text.arc_curve(0, 160, 160, 215, 325))
 

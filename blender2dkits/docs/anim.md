@@ -30,6 +30,33 @@ the ID property `k2d_anim_curves`, so inserting more keys later keeps every hand
 | `ease(target, data_path, keys, curve='ease-out')` | `keys=[(frame, value), ...]`; value number or tuple (array properties: `location`, `scale`, ...). `curve`: one curve or a list per segment. target: Layer / object / ID / node socket (`data_path='default_value'`; `layer.opacity_socket`) |
 | `cubic_bezier_value(curve, t)` / `parse_curve(curve)` | CSS reference value at progress t; normalise a curve |
 | `PRESETS` | name -> curve |
+| `in_hold_out(target, prop, frames, values, curves=('ease-out-expo', 'drift', 'ease-in-cubic'))` | 进场、停留、出场一次打好，见下 |
+| `ease_lens(camera, keys, curve='cinema', optical=True, step=1)` | 相机焦距，按 1/lens 走曲线，见下 |
+
+`curve=` 可以是 `curves.PRESETS` 里的任何名字（`ease-out-expo`、`pop`、`cinema`……）、Blender 原生名（`back-out`、`elastic-out`）、4 元组或 `cubic-bezier(...)`；
+先选用途再选曲线：`docs/curves.md`。**默认不缓动**：`key_scale / key_rotation / key_position` 不写 `curve=` 就是 `linear`，`ease` 默认 `ease-out`（CSS，偏软，PV 进场请换 `ease-out-expo` / `cinema`）。
+
+### in_hold_out：进场、停留、出场
+```python
+anim.in_hold_out(title, 'location', frames=(1, 20, 150, 166),
+                 values=((-6, 0, 0), (0, 0, 0), (.4, 0, 0), (7, 0, 0)),
+                 curves=('ease-out-expo', 'drift', 'ease-in-cubic'))
+```
+`frames=(起, 到位, 离开, 终)`，`values=(起值, 到位值, 离开值, 终值)`，四个关键帧三段曲线：起到到位是进场，到位到离开是停留（两个值相同就是纯停留，略有差别就是慢漂），离开到终是出场。
+`curves` 三项各管一段，默认进场 `ease-out-expo`、停留 `drift`、出场 `ease-in-cubic`。60 fps 下进场 14–24 帧、出场 8–14 帧比较利落。值可以是数，也可以是元组（`location`、`scale`）。帧不递增或个数不对会 `ValueError`。返回被打关键帧的对象。
+停留段同一个属性上的别的动效（`wiggle`、`loop`）照常叠加。
+
+### 3D 物体和相机
+`ease` 对任何 ID 都能用，包括 3D 物体和它们的数据：相机的 `location` / `rotation_euler`、`camera.data` 的 `lens`、灯的 `energy`。运镜用 `cinema` 一族：
+```python
+anim.ease(cam, 'location', [(1, (0, -10, 2)), (73, (0, -4, 2))], 'cinema')   # 与 curves.value('cinema', t) 逐帧相差 1.6e-6
+anim.ease_lens(cam, [(1, 24), (73, 50)], 'cinema')                           # 1/lens 走曲线，每帧一个线性关键帧
+```
+`ease_lens(optical=False)` 则只在 `lens` 上用曲线（两个关键帧、手柄可在图表编辑器里改）。
+
+### 一个坑：线性段或 step 段旁边的贝塞尔段
+Blender 重算手柄时，一个关键帧一边是 FREE 手柄、一边是自动手柄，会把 FREE 那边改歪。以前 `['ease-out-expo', 'linear', 'ease-in-cubic']` 这样的列表，贝塞尔段会走样（最大差 3% 的值域）。
+`ease` 现在把 `linear` / `step` 段两端的手柄也设成 FREE，三段都和 `curves.value` 对得上（`tests/anim/run.py` 第 4 节）。
 
 ## Key functions: one convention (table)
 Convention (`CONTRACT.md`): `key_<thing>(target, <value(s)>, frame, curve=None)`. `curve=` = CSS easing of the segment that STARTS at this

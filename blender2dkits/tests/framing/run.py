@@ -120,3 +120,67 @@ ys, xs = np.where(core.pixels(png)[:, :, 0] > 128)
 bounds = (xs.min(), ys.min(), xs.max()+1, ys.max()+1)
 assert bounds == (14, 30, 134, 90), bounds
 print(f'Blender rendered subject bounds {bounds}, requested slot {slot}')
+
+# ---- editorial_motion.reveal_word direction / curve and plan(palette=...)
+import json
+import numpy as np
+pack_root_ = Path(__file__).resolve().parents[2] / 'packs' / 'editorial-motion'
+sys.path.insert(0, str(pack_root_))
+import editorial_motion
+rw_scene = core.new_scene('RevealWord', 1, 5, 240, 120)
+core.color_layer('RWbg', (0, 0, 240, 120), '#000000', z=0)
+RW = (40, 30, 160, 60)
+lit = {}
+for dr in editorial_motion.DIRECTIONS:
+    rw_scene = core.new_scene('RevealWord_' + dr, 1, 5, 240, 120)
+    core.color_layer('RWbg', (0, 0, 240, 120), '#000000', z=0)
+    word = core.color_layer('word', RW, '#ffffff', z=2)
+    editorial_motion.reveal_word(word, RW, 1, 5, direction=dr, curve='linear')
+    got = {f: core.pixels(p)[..., 0].astype(float) for f, p in zip((3, 5), core.render(rw_scene, [3, 5], Path(__file__).resolve().parent / 'out' / ('rw_' + dr)))}
+    mid, end = got[3], got[5]
+    box = mid[30:90, 40:200]
+    cols, rows = (box > 128).sum(axis=0), (box > 128).sum(axis=1)
+    full = (end[30:90, 40:200] > 128).all()
+    if dr == 'left-to-right':
+        ok = cols[:70].min() == 60 and cols[95:].max() == 0 and abs(int((cols > 0).sum()) - 80) <= 3
+    elif dr == 'right-to-left':
+        ok = cols[-70:].min() == 60 and cols[:65].max() == 0 and abs(int((cols > 0).sum()) - 80) <= 3
+    elif dr == 'top-to-bottom':
+        ok = rows[:25].min() == 160 and rows[35:].max() == 0 and abs(int((rows > 0).sum()) - 30) <= 3
+    else:
+        ok = rows[-25:].min() == 160 and rows[:25].max() == 0 and abs(int((rows > 0).sum()) - 30) <= 3
+    assert ok and full, (dr, int((cols > 0).sum()), int((rows > 0).sum()), full)
+    lit[dr] = (int((cols > 0).sum()), int((rows > 0).sum()))
+print(f'reveal_word direction: the four wipes grow from the named edge to the full box at the last frame, half way at the middle with curve=linear {lit}')
+rw_scene = core.new_scene('RevealWordEase', 1, 5, 240, 120)
+core.color_layer('RWbg', (0, 0, 240, 120), '#000000', z=0)
+word = core.color_layer('word', RW, '#ffffff', z=2)
+editorial_motion.reveal_word(word, RW, 1, 5)
+ease = core.pixels(core.render(rw_scene, [3], Path(__file__).resolve().parent / 'out' / 'rw_default')[0])[..., 0]
+assert (ease[30:90, 40:200] > 128).any(axis=0).sum() > 85, 'default curve ease-out is further than half at the middle frame'
+print('reveal_word default: left-to-right, ease-out (past half way at the middle frame)')
+try:
+    editorial_motion.reveal_word(word, RW, 1, 5, direction='diagonal')
+    raise AssertionError('bad direction must raise')
+except ValueError:
+    pass
+catalog_ = json.loads((pack_root_ / 'editorial_motion/techniques.json').read_text(encoding='utf8'))
+study_ = json.loads((pack_root_ / 'editorial_motion/all-these-nights.json').read_text(encoding='utf8'))
+from blender2dkits import techniques as techniques_
+base_rows = techniques_.plan(catalog_, study_)
+pal_rows = editorial_motion.plan(catalog_, study_, palette={'accent': '#ff4d2e', 'ground': '#101418', 'shadow': '#8a8f98'})
+assert [r['step'] for r in base_rows] == [r['step'] for r in pal_rows]
+inks = [(b['parameters'].get('ink'), p['parameters'].get('ink')) for b, p in zip(base_rows, pal_rows) if 'ink' in b['parameters']]
+assert any(b != p for b, p in inks), inks
+assert all(p == {'orange': '#ff4d2e', 'red': '#ff4d2e', 'gray': '#8a8f98', 'dark': '#101418', 'black': '#101418', 'near black': '#101418'}.get(b, b) for b, p in inks if isinstance(b, str) and '/' not in b), inks
+assert ('yellow/black/blue', ['yellow', '#101418', 'blue']) in inks or not any('/' in b for b, _ in inks), 'a composite label maps part by part (unmapped parts stay)'
+assert editorial_motion.plan(catalog_, study_) == base_rows
+assert editorial_motion.resolve_ink('orange', {'orange': '#abcdef', 'accent': '#111111'}) == '#abcdef'
+assert editorial_motion.resolve_ink('yellow/black/blue', {'highlight': 'Y', 'ground': 'K', 'secondary': 'B'}) == ['Y', 'K', 'B']
+assert editorial_motion.resolve_ink('inherit', {'accent': 'x'}) == 'inherit'
+try:
+    editorial_motion.resolve_ink('orange', {}, strict=True)
+    raise AssertionError('strict resolve with an empty palette must raise')
+except KeyError:
+    pass
+print(f'editorial_motion.plan(palette=...) maps the source ink labels to the caller palette: {inks[:3]} ...')

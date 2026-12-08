@@ -9,7 +9,7 @@ import os
 import tempfile
 from pathlib import Path
 
-__all__ = ['scene_layer', 'register_builder', 'camera_dolly_zoom', 'volume_cloud',
+__all__ = ['scene_layer', 'register_builder', 'camera_dolly_zoom', 'camera_zoom', 'volume_cloud',
            'glass_panel', 'water_surface', 'light_over_art']
 
 _BUILDERS = {}
@@ -22,8 +22,12 @@ def register_builder(name, build, *, version=1):
     _BUILDERS[name] = (build, version)
 
 
-def camera_dolly_zoom(frames, distances, *, target, lens=50):
-    """Face straight down at target, keeping lens / distance fixed across linear key segments."""
+def camera_dolly_zoom(frames, distances, *, target, lens=50, curve=None):
+    """Face straight down at target, keeping lens / distance fixed across the key segments.
+
+    Keys are linear by default. ``curve`` (any name `curves.value` knows, e.g. ``'cinema'``) shapes every segment; the
+    subject size stays fixed under any curve, because position and lens move together. The camera dict carries it as
+    ``'curve'`` and `scene_layer` applies it to every keyed camera field."""
     frames, distances = list(frames), list(distances)
     if not frames or len(frames) != len(distances) or sorted(set(frames)) != frames:
         raise ValueError('supply one distance per frame, in increasing frame order')
@@ -32,15 +36,75 @@ def camera_dolly_zoom(frames, distances, *, target, lens=50):
     x, y, z = target
     positions = {f: [x, y, z + d] for f, d in zip(frames, distances)}
     lenses = {f: lens * d / distances[0] for f, d in zip(frames, distances)}
-    return dict(target=[x, y, z], position=positions, lens=lenses)
+    cam = dict(target=[x, y, z], position=positions, lens=lenses)
+    if curve is not None:
+        _curves_for(curve, max(len(frames) - 1, 1))  # validate now, not at bake time
+        cam['curve'] = curve
+    return cam
 
 
-def _set(owner, prop, spec, convert=float):
+def camera_zoom(frames, lenses, *, position, target, curve='cinema', optical=True, step=1):
+    """Camera that only zooms (focal length) from a fixed ``position`` (a triple, or ``{frame: triple}`` keyed with
+    ``curve``) at a fixed ``target``. ``optical=True`` runs 1/lens through the curve (`curves.optical_zoom`), so the field of
+    view changes evenly; ``optical=False`` keys the lens itself with the curve."""
+    from . import curves
+    frames, lenses = list(frames), list(lenses)
+    if len(frames) != len(lenses) or len(frames) < 2:
+        raise ValueError('supply one lens per frame, two or more, in increasing frame order')
+    if optical:
+        lens = {int(f) if float(f).is_integer() else f: l
+                for f, l in curves.optical_zoom(list(zip(frames, lenses)), curve, step)}
+    else:
+        lens = dict(zip(frames, lenses))
+    cam = dict(target=list(target), position=position if isinstance(position, dict) else list(position), lens=lens)
+    keyed = {}
+    if not optical:
+        keyed['lens'] = curve
+    if isinstance(position, dict):
+        keyed['position'] = curve
+    if keyed:
+        cam['curve'] = keyed
+    return cam
+
+
+def _is_native_dict(curve):
+    return isinstance(curve, dict) and 'name' in curve
+
+
+def _curves_for(curve, n):
+    """One curve per segment: a single spec repeats, a list of specs must have n entries."""
+    from . import curves
+    one = isinstance(curve, list) and (all(isinstance(v, (int, float)) for v in curve) or
+                                       (len(curve) == 2 and isinstance(curve[1], dict)))
+    if isinstance(curve, list) and not one:
+        if len(curve) != n:
+            raise ValueError(f'one curve per segment expected ({n})')
+        out = list(curve)
+    else:
+        out = [curve] * n
+    for c in out:
+        curves._parse_curve(c)
+    return out
+
+
+def _field_curve(curve, prop):
+    """Curve of one camera field: a spec for all fields, or {field: spec} (unlisted fields stay linear)."""
+    if isinstance(curve, dict) and not _is_native_dict(curve):
+        return curve.get(prop)
+    return curve
+
+
+def _set(owner, prop, spec, convert=float, curve=None):
     from . import core
     if isinstance(spec, dict):
         if not spec:
             raise ValueError(f'no keys for {prop}')
-        for frame, value in sorted(spec.items(), key=lambda item: int(item[0])):
+        items = sorted(spec.items(), key=lambda item: int(item[0]))
+        if curve is not None and len(items) > 1:
+            from . import anim
+            anim.ease(owner, prop, [(int(f), convert(v)) for f, v in items], _curves_for(curve, len(items) - 1))
+            return
+        for frame, value in items:
             core.key(owner, prop, convert(value), int(frame), interpolation='LINEAR')
     else:
         setattr(owner, prop, convert(spec))
@@ -64,7 +128,9 @@ class _Context:
         return obj
 
 
-def _camera(ctx, *, position=None, target=None, lens=50, sensor=36, focus_distance=None, f_stop=2.8):
+def _camera(ctx, *, position=None, target=None, lens=50, sensor=36, focus_distance=None, f_stop=2.8,
+            curve=None):
+    """curve: one curve for every keyed field, or {field: curve}; None keeps linear keys."""
     import bpy
     from .core import S
     c = bpy.data.cameras.new('Perspective')
@@ -74,17 +140,17 @@ def _camera(ctx, *, position=None, target=None, lens=50, sensor=36, focus_distan
     ctx.scene.camera = cam
     mid = [ctx.width/2, ctx.height/2, 0]
     _set(cam, 'location', position if position is not None else [*mid[:2], ctx.width*50/36],
-         lambda p: ctx.world(*p))
+         lambda p: ctx.world(*p), _field_curve(curve, 'position'))
     aim = ctx.add('Camera target')
-    _set(aim, 'location', target if target is not None else mid, lambda p: ctx.world(*p))
+    _set(aim, 'location', target if target is not None else mid, lambda p: ctx.world(*p), _field_curve(curve, 'target'))
     track = cam.constraints.new('DAMPED_TRACK')
     track.target, track.track_axis = aim, 'TRACK_NEGATIVE_Z'
-    _set(c, 'lens', lens)
-    _set(c, 'sensor_width', sensor)
+    _set(c, 'lens', lens, curve=_field_curve(curve, 'lens'))
+    _set(c, 'sensor_width', sensor, curve=_field_curve(curve, 'sensor'))
     if focus_distance is not None:
         c.dof.use_dof = True
-        _set(c.dof, 'focus_distance', focus_distance, lambda v: v*S)
-    _set(c.dof, 'aperture_fstop', f_stop)
+        _set(c.dof, 'focus_distance', focus_distance, lambda v: v*S, _field_curve(curve, 'focus_distance'))
+    _set(c.dof, 'aperture_fstop', f_stop, curve=_field_curve(curve, 'f_stop'))
 
 
 def _plane(ctx, name, width, height, z=0):

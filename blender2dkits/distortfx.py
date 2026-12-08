@@ -149,9 +149,9 @@ def _frame_size():
     return int(r.resolution_x), int(r.resolution_y)
 
 
-def _map_uv(g, img, sx, sy, W, H, mask=1.0, label='Warp (Map UV)'):
+def _map_uv(g, img, sx, sy, W, H, mask=1.0, label='Warp (Map UV)', edge=0):
     """Map UV node: output pixel = input sampled (bilinear) at screen position (sx, sy) px, y down. `mask` -> UV.z
-    (1 keep, 0 transparent)."""
+    (1 keep, 0 transparent). `edge`: 0 clip (transparent outside the frame), 1 extend, 2 repeat (`fx.edge_param`)."""
     ar = _Ar(g)
     cz = g.node('ShaderNodeCombineXYZ', 'UV (x / W, 1 - y / H, mask)')
     core.put(g.tree, cz.inputs[0], ar.mul(sx, 1.0 / W))
@@ -161,8 +161,7 @@ def _map_uv(g, img, sx, sy, W, H, mask=1.0, label='Warp (Map UV)'):
     core.put(g.tree, mu.inputs[0], img)
     g.tree.links.new(cz.outputs[0], mu.inputs['UV'])
     mu.inputs['Interpolation'].default_value = 'Bilinear'
-    for nm in ('Extension X', 'Extension Y'):
-        mu.inputs[nm].default_value = 'Clip'
+    fx.set_edge(mu, edge)
     return mu.outputs[0]
 
 
@@ -186,17 +185,24 @@ def _pair(v, what):
 
 # ---------------------------------------------------------------- turbulent_displace
 
-def _turb_factory(amount=50.0, size=100.0, offset=(0.0, 0.0), complexity=1.0, evolution=0.0, displacement='turbulent', **kw):
+def _turb_factory(amount=50.0, size=100.0, offset=(0.0, 0.0), complexity=1.0, evolution=0.0, displacement='turbulent',
+                  edge='clip', **kw):
     ox, oy = _pair(offset, 'offset')
     d = dict(amount=amount, size=size, offset_x=ox, offset_y=oy, complexity=complexity, evolution=evolution,
-             displacement=_enum(_DISPLACEMENT, 'displacement')(displacement))
+             displacement=_enum(_DISPLACEMENT, 'displacement')(displacement), edge=fx.edge_mode(edge))
     d.update(kw)
     return d
 
 
-def _noise(g, vx, vy, w, detail, label):
+SEED_W = 101.7
+"""turbulent_displace: the integer `seed` moves the noise field by seed * SEED_W along the 4th (W) axis, a different, unrelated field
+per seed; seed 0 is the unmoved field."""
+
+
+def _noise(g, vx, vy, w, detail, label, roughness=0.5, lacunarity=2.0):
     n = fx._fbm_node(g, label)
-    n.inputs['Lacunarity'].default_value = 2.0
+    core.put(g.tree, n.inputs['Lacunarity'], lacunarity)
+    core.put(g.tree, n.inputs['Roughness'], roughness)
     core.put(g.tree, n.inputs['Vector'], g._xyz(vx, vy))
     core.put(g.tree, n.inputs['W'], w)
     core.put(g.tree, n.inputs['Detail'], detail)
@@ -211,12 +217,16 @@ def _noise(g, vx, vy, w, detail, label):
            Param('complexity', 1.0, '', (1.0, 16.0), 'AE Complexity: noise octaves; Noise Texture Detail = complexity - 1'),
            Param('evolution', 0.0, 'deg', (None, None), 'AE Evolution: the 4th noise coordinate W = evolution / 360 (key it to animate)'),
            Param('displacement', 0, '', (0, 4), "0 'turbulent' (two noises -> dx, dy), 1 'bulge' (away from noise peaks), 2 'twist' "
-                 "(around noise peaks), 3 'horizontal', 4 'vertical'", keyable=False, type='int')],
+                 "(around noise peaks), 3 'horizontal', 4 'vertical'", keyable=False, type='int'),
+           fx.edge_param(),
+           Param('seed', 0, '', (None, None), 'integer seed: a different noise field per value (0 = the default field)', keyable=False, type='int'),
+           Param('roughness', 0.5, '', (0.0, 1.0), 'fBM roughness (gain of each octave); only matters with complexity > 1'),
+           Param('lacunarity', 2.0, '', (0.5, 16.0), 'fBM lacunarity (frequency step of each octave); only matters with complexity > 1')],
           'AE Turbulent Displace: the layer is displaced by fBM noise (Noise Texture 4D, FBM, normalised) evaluated on '
           'q = (x - offset_x, y - offset_y) / size, W = evolution / 360, Detail = complexity - 1. turbulent: content moves by '
           'd = clamp((n - 0.5) * TURB_GAIN, -1, 1) * amount per axis (two decorrelated noises); bulge / twist: by -grad n / its '
           'perpendicular, clamp(. * GRAD_GAIN, -1, 1) * amount; horizontal / vertical: one axis only. Displace node, bilinear, '
-          'transparent outside the frame.',
+          'transparent outside the frame (edge="extend" / "repeat" for the other two). seed / roughness / lacunarity shape the noise field.',
           factory=_turb_factory)
 def _turbulent_displace_fx(g, img, p, ctx):
     amount, size, mode = p['amount'], p['size'], p['displacement']
@@ -227,8 +237,9 @@ def _turbulent_displace_fx(g, img, p, ctx):
     inv = ar.div(1.0, ar('MAXIMUM', size, 1e-3))
     qx = ar.mul(ar.sub(X, p['offset_x']), inv)
     qy = ar.mul(ar.sub(Y, p['offset_y']), inv)
-    w = ar.mul(p['evolution'], 1.0 / 360.0)
+    w = ar.add(ar.mul(p['evolution'], 1.0 / 360.0), p['seed'] * SEED_W)
     detail = ar.sub(p['complexity'], 1.0)
+    rl = {'roughness': p['roughness'], 'lacunarity': p['lacunarity']}
 
     def signed(v, gain):                                  # clamp(v * gain, -1, 1) * amount, one clamped Math node
         t = g.clamp01(ar.add(ar.mul(v, 0.5 * gain), 0.5))
@@ -237,16 +248,16 @@ def _turbulent_displace_fx(g, img, p, ctx):
     if mode in (0, 3, 4):
         dx = dy = 0.0
         if mode in (0, 3):
-            dx = signed(ar.sub(_noise(g, qx, qy, w, detail, 'Turbulence x'), 0.5), TURB_GAIN)
+            dx = signed(ar.sub(_noise(g, qx, qy, w, detail, 'Turbulence x', **rl), 0.5), TURB_GAIN)
         if mode in (0, 4):
-            ny = _noise(g, ar.add(qx, _DECORR[0]), ar.add(qy, _DECORR[1]), w, detail, 'Turbulence y') if mode == 0 else \
-                _noise(g, qx, qy, w, detail, 'Turbulence y')
+            ny = _noise(g, ar.add(qx, _DECORR[0]), ar.add(qy, _DECORR[1]), w, detail, 'Turbulence y', **rl) if mode == 0 else \
+                _noise(g, qx, qy, w, detail, 'Turbulence y', **rl)
             dy = signed(ar.sub(ny, 0.5), TURB_GAIN)
     else:
         e = 0.02                                          # finite-difference step in noise cells
-        n0 = _noise(g, qx, qy, w, detail, 'Turbulence')
-        gx = ar.mul(ar.sub(_noise(g, ar.add(qx, e), qy, w, detail, 'Turbulence +x'), n0), 1.0 / e)
-        gy = ar.mul(ar.sub(_noise(g, qx, ar.add(qy, e), w, detail, 'Turbulence +y'), n0), 1.0 / e)
+        n0 = _noise(g, qx, qy, w, detail, 'Turbulence', **rl)
+        gx = ar.mul(ar.sub(_noise(g, ar.add(qx, e), qy, w, detail, 'Turbulence +x', **rl), n0), 1.0 / e)
+        gy = ar.mul(ar.sub(_noise(g, qx, ar.add(qy, e), w, detail, 'Turbulence +y', **rl), n0), 1.0 / e)
         if mode == 1:                                     # bulge: content flows downhill, away from the peaks (magnifies them)
             dx, dy = signed(ar.mul(gx, -1.0), GRAD_GAIN), signed(ar.mul(gy, -1.0), GRAD_GAIN)
         else:                                             # twist: along the contour lines, around the peaks
@@ -255,8 +266,7 @@ def _turbulent_displace_fx(g, img, p, ctx):
     core.put(g.tree, n.inputs[0], img)
     core.put(g.tree, n.inputs['Displacement'], g._xyz(dx, ar.mul(dy, -1.0)))   # Displace: content moves along (dx, dy_up)
     n.inputs['Interpolation'].default_value = 'Bilinear'
-    for nm in ('Extension X', 'Extension Y'):
-        n.inputs[nm].default_value = 'Clip'
+    fx.set_edge(n, p['edge'])
     return n.outputs[0]
 
 
@@ -265,7 +275,7 @@ def _turbulent_displace_fx(g, img, p, ctx):
 _CORNERS = (('ul', 'upper left'), ('ur', 'upper right'), ('ll', 'lower left'), ('lr', 'lower right'))
 
 
-def _pin_factory(upper_left=None, upper_right=None, lower_left=None, lower_right=None, source=None, **kw):
+def _pin_factory(upper_left=None, upper_right=None, lower_left=None, lower_right=None, source=None, edge='clip', **kw):
     if source is None:
         W, H = _frame_size()
         source = (0.0, 0.0, float(W), float(H))
@@ -279,7 +289,7 @@ def _pin_factory(upper_left=None, upper_right=None, lower_left=None, lower_right
     for k, nm in _CORNERS:
         x, y = rest[k] if given[k] is None else _pair(given[k], nm.replace(' ', '_'))
         d[f'{k}_x'], d[f'{k}_y'] = x, y
-    d.update(src_x=sx, src_y=sy, src_w=sw, src_h=sh)
+    d.update(src_x=sx, src_y=sy, src_w=sw, src_h=sh, edge=fx.edge_mode(edge))
     d.update(kw)
     return d
 
@@ -307,13 +317,16 @@ def _homography(ar, q):
            for k, nm in _CORNERS for ax in ('x', 'y')]
           + [Param('src_x', 0.0, 'px', (None, None), 'left of the source rect whose corners are pinned (default: the frame)'),
              Param('src_y', 0.0, 'px', (None, None), 'top of the source rect'),
-             Param('src_w', 1920.0, 'px', (None, None), 'width of the source rect'),
-             Param('src_h', 1080.0, 'px', (None, None), 'height of the source rect')],
+             Param('src_w', 1920.0, 'px', (None, None), 'width of the source rect (default: the scene frame width)',
+                   default_fn=fx.scene_default('w')),
+             Param('src_h', 1080.0, 'px', (None, None), 'height of the source rect (default: the scene frame height)',
+                   default_fn=fx.scene_default('h')),
+             fx.edge_param()],
           'AE Corner Pin: projective warp that moves the four corners of the source rect (default the whole frame; pass the '
           "layer's rect to pin a smaller layer's corners like AE) to the four pins (frame px, y down). The homography source "
           '-> pins is solved in nodes (Heckbert), applied to the frame corners and fed to the native Corner Pin node (corners '
           'normalised to the frame edges, y up). fx.corner_pin(upper_left, upper_right, lower_left, lower_right, source=(x, y, w, h)); '
-          'an omitted corner stays where it is. Bilinear, transparent outside the quad.',
+          'an omitted corner stays where it is. Bilinear, transparent outside the quad (edge="extend" / "repeat" smears or tiles the frame past it).',
           factory=_pin_factory)
 def _corner_pin_fx(g, img, p, ctx):
     W, H = float(ctx.width), float(ctx.height)
@@ -340,20 +353,20 @@ def _corner_pin_fx(g, img, p, ctx):
         else:
             core.put(g.tree, n.inputs[name], g._xyz(nx, ny))
     n.inputs['Interpolation'].default_value = 'Bilinear'
-    for nm in ('Extension X', 'Extension Y'):
-        n.inputs[nm].default_value = 'Clip'
+    fx.set_edge(n, p['edge'])
     return n.outputs[0]
 
 
 # ---------------------------------------------------------------- optics_compensation (Map UV) and lens_distortion (Lens Distortion node)
 
-def _optics_factory(fov=0.0, reverse=False, center=None, orientation='horizontal', chromatic=0.0, **kw):
+def _optics_factory(fov=0.0, reverse=False, center=None, orientation='horizontal', chromatic=0.0, channels='rb', edge='clip', **kw):
     if center is None:
         W, H = _frame_size()
         center = (W / 2.0, H / 2.0)
     cx, cy = _pair(center, 'center')
     d = dict(fov=fov, reverse=int(bool(reverse)) if isinstance(reverse, bool) else reverse, center_x=cx, center_y=cy,
-             orientation=_enum(_ORIENTATION, 'orientation')(orientation), chromatic=chromatic)
+             orientation=_enum(_ORIENTATION, 'orientation')(orientation), chromatic=chromatic,
+             channels=fx.channel_pair(channels), edge=fx.edge_mode(edge))
     d.update(kw)
     return d
 
@@ -362,17 +375,23 @@ def _optics_factory(fov=0.0, reverse=False, center=None, orientation='horizontal
           [Param('fov', 0.0, 'deg', (0.0, 179.0), 'AE Field Of View (FOV), degrees; 0 = off'),
            Param('reverse', 0, '', (0, 1), 'AE Reverse Lens Distortion: 0 = barrel / fisheye (centre bulges), 1 = pincushion (undistort)',
                  keyable=False, type='int'),
-           Param('center_x', 960.0, 'px', (None, None), 'AE View Center x, frame px (default the frame centre)'),
-           Param('center_y', 540.0, 'px', (None, None), 'AE View Center y, frame px (y down)'),
+           Param('center_x', 960.0, 'px', (None, None), 'AE View Center x, frame px (default the frame centre)',
+                 default_fn=fx.scene_default('w', 0.5)),
+           Param('center_y', 540.0, 'px', (None, None), 'AE View Center y, frame px (y down; default the frame centre)',
+                 default_fn=fx.scene_default('h', 0.5)),
            Param('orientation', 0, '', (0, 2), "AE FOV Orientation: 0 'horizontal' (R0 = W / 2), 1 'vertical' (H / 2), 2 'diagonal'",
                  keyable=False, type='int'),
-           Param('chromatic', 0.0, 'px', (None, None), 'lens fringe: red samples this many px further out, blue further in, at '
-                 'radius R0 (scales with the radius); 0 = off')],
+           Param('chromatic', 0.0, 'px', (None, None), 'lens fringe: the first channel of `channels` (red) samples this many px further '
+                 'out, the second (blue) further in, at radius R0 (scales with the radius); 0 = off'),
+           Param('channels', 0, '', (0, 5), "which two channels fringe: 0 'rb' (default), 1 'br', 2 'rg', 3 'gr', 4 'gb', 5 'bg'; "
+                 "the effect also takes the names", keyable=False, type='int'),
+           fx.edge_param()],
           'AE Optics Compensation as a Map UV warp about the View Center, circular, radius normalised by R0 (the FOV '
           'orientation): rho = |p - c| / R0, t = fov / 2. reverse 0 (barrel): the pixel at rho shows the source at '
           'rho_s = tan(rho t) / tan t (transparent where rho t >= 90 deg); reverse 1: rho_s = atan(rho tan t) / t. Edge '
           'points at rho = 1 stay fixed, the centre is scaled by tan t / t (or its inverse). The rectilinear <-> equidistant '
-          'model is a GUESS for AE (no public spec). chromatic: per-channel radius offset, three Map UV nodes.',
+          'model is a GUESS for AE (no public spec). chromatic: per-channel radius offset, three Map UV nodes; channels picks which two '
+          'channels it splits. Pixels past the lens limit stay transparent whatever the edge (the mask), edge only changes the frame border.',
           factory=_optics_factory)
 def _optics_compensation_fx(g, img, p, ctx):
     fov, rev, ch = p['fov'], p['reverse'], p['chromatic']
@@ -397,10 +416,14 @@ def _optics_compensation_fx(g, img, p, ctx):
 
     def warped(k, label):
         r = ratio if k == 0 else ar.mul(ratio, ar.add(1.0, ar.mul(ch, k / R0)))
-        return _map_uv(g, img, ar.add(p['center_x'], ar.mul(dx, r)), ar.add(p['center_y'], ar.mul(dy, r)), W, H, mask, label)
+        return _map_uv(g, img, ar.add(p['center_x'], ar.mul(dx, r)), ar.add(p['center_y'], ar.mul(dy, r)), W, H, mask, label, p['edge'])
     if _static_zero(ch):
         return warped(0, 'Optics compensation (Map UV)')
-    red, green, blue = (g.split_color(warped(k, f'Optics compensation {nm} (Map UV)')) for k, nm in ((1, 'red'), (0, 'green'), (-1, 'blue')))
+    first, second = ('rgb'.index(c) for c in fx.CHANNEL_PAIRS[p['channels']])
+    ks = [0, 0, 0]
+    ks[first], ks[second] = 1, -1                          # the first channel samples further out, the second further in
+    names = ('red', 'green', 'blue')
+    red, green, blue = (g.split_color(warped(k, f'Optics compensation {nm} (Map UV)')) for k, nm in zip(ks, names))
     alpha = g.op('MAXIMUM', g.op('MAXIMUM', red[3], green[3]), blue[3])
     return g.join_color(red[0], green[1], blue[2], alpha)
 
@@ -431,9 +454,9 @@ def _lens_distortion_fx(g, img, p, ctx):
 
 # ---------------------------------------------------------------- wave_warp
 
-def _wave_factory(wave_type='sine', height=10.0, width=40.0, direction=90.0, speed=1.0, phase=0.0, **kw):
+def _wave_factory(wave_type='sine', height=10.0, width=40.0, direction=90.0, speed=1.0, phase=0.0, edge='clip', **kw):
     d = dict(wave_type=_enum(_WAVE, 'wave_type')(wave_type), height=height, width=width, direction=direction,
-             speed=speed, phase=phase)
+             speed=speed, phase=phase, edge=fx.edge_mode(edge))
     d.update(kw)
     return d
 
@@ -456,7 +479,8 @@ def _wave(ar, u, kind):
            Param('direction', 90.0, 'deg', (None, None), 'AE Direction: travel direction, clockwise from up (90 = waves travel right, '
                  'pixels move up / down)'),
            Param('speed', 1.0, '1/s', (None, None), 'AE Wave Speed: cycles per second, driven by the scene clock (Scene Time node)'),
-           Param('phase', 0.0, 'deg', (None, None), 'AE Phase: degrees added to the wave (360 = one cycle)')],
+           Param('phase', 0.0, 'deg', (None, None), 'AE Phase: degrees added to the wave (360 = one cycle)'),
+           fx.edge_param()],
           'AE Wave Warp: a transverse wave. Travel t = (sin a, -cos a), displacement n = (cos a, sin a) (screen, y down; a = '
           'direction). s = p . t, u = s / width - speed * seconds + phase / 360, seconds = frame / fps (native Scene Time node), '
           'd = height * wave(u); the pixel at p shows the source at p - d n (content moves by +d n). Map UV, bilinear.',
@@ -477,12 +501,12 @@ def _wave_warp_fx(g, img, p, ctx):
         st = g.node('CompositorNodeSceneTime', 'Scene time')
         u = ar.sub(u, ar.mul(speed, st.outputs['Seconds']))
     d = ar.mul(height, _wave(ar, u, p['wave_type']))
-    return _map_uv(g, img, ar.sub(X, ar.mul(d, nx)), ar.sub(Y, ar.mul(d, ny)), W, H, 1.0, 'Wave warp (Map UV)')
+    return _map_uv(g, img, ar.sub(X, ar.mul(d, nx)), ar.sub(Y, ar.mul(d, ny)), W, H, 1.0, 'Wave warp (Map UV)', p['edge'])
 
 
 # ---------------------------------------------------------------- bulge
 
-def _bulge_factory(center=None, radius=50.0, height=1.0, radius_y=None, **kw):
+def _bulge_factory(center=None, radius=50.0, height=1.0, radius_y=None, edge='clip', **kw):
     if center is None:
         W, H = _frame_size()
         center = (W / 2.0, H / 2.0)
@@ -491,17 +515,21 @@ def _bulge_factory(center=None, radius=50.0, height=1.0, radius_y=None, **kw):
         if radius_y is not None:
             raise ValueError('fx.bulge takes radius=r, radius=(rx, ry) or radius=r, radius_y=ry')
         radius, radius_y = _pair(radius, 'radius')
-    d = dict(center_x=cx, center_y=cy, radius_x=radius, radius_y=radius if radius_y is None else radius_y, height=height)
+    d = dict(center_x=cx, center_y=cy, radius_x=radius, radius_y=radius if radius_y is None else radius_y, height=height,
+             edge=fx.edge_mode(edge))
     d.update(kw)
     return d
 
 
 @register('bulge', 'comp',
-          [Param('center_x', 960.0, 'px', (None, None), 'AE Bulge Center x, frame px (default the frame centre)'),
-           Param('center_y', 540.0, 'px', (None, None), 'AE Bulge Center y, frame px (y down)'),
+          [Param('center_x', 960.0, 'px', (None, None), 'AE Bulge Center x, frame px (default the frame centre)',
+                 default_fn=fx.scene_default('w', 0.5)),
+           Param('center_y', 540.0, 'px', (None, None), 'AE Bulge Center y, frame px (y down; default the frame centre)',
+                 default_fn=fx.scene_default('h', 0.5)),
            Param('radius_x', 50.0, 'px', (0.01, None), 'AE Horizontal Radius, px'),
            Param('radius_y', 50.0, 'px', (0.01, None), 'AE Vertical Radius, px'),
-           Param('height', 1.0, '', (-4.0, 4.0), 'AE Bulge Height: > 0 magnifies (bulge), < 0 shrinks (pinch); 0 = off')],
+           Param('height', 1.0, '', (-4.0, 4.0), 'AE Bulge Height: > 0 magnifies (bulge), < 0 shrinks (pinch); 0 = off'),
+           fx.edge_param()],
           'AE Bulge as a Map UV warp: q^2 = ((x - cx) / rx)^2 + ((y - cy) / ry)^2, f = max(0, 1 - q^2)^2, '
           'a = clamp(height * BULGE_GAIN, -1.2, 0.95); the pixel at p shows the source at p - a f (p - c). Outside the ellipse '
           'f = 0 (unchanged), the centre is fixed and magnified 1 / (1 - a). The falloff shape and the gain are GUESSES for AE. '
@@ -519,13 +547,15 @@ def _bulge_fx(g, img, p, ctx):
     uy = ar.div(dy, p['radius_y'])
     f = ar('MAXIMUM', ar.sub(1.0, ar.add(ar.mul(ux, ux), ar.mul(uy, uy))), 0.0)
     k = ar.mul(ar.clamp(ar.mul(h, BULGE_GAIN), -1.2, 0.95), ar.mul(f, f))
-    return _map_uv(g, img, ar.sub(X, ar.mul(dx, k)), ar.sub(Y, ar.mul(dy, k)), W, H, 1.0, 'Bulge (Map UV)')
+    return _map_uv(g, img, ar.sub(X, ar.mul(dx, k)), ar.sub(Y, ar.mul(dy, k)), W, H, 1.0, 'Bulge (Map UV)', p['edge'])
 
 
 # ---------------------------------------------------------------- scan_jitter
 
-def ensure_scan_jitter_group():
-    """Return the versioned ``blender2dkits.scan_jitter`` compositor node group."""
+def ensure_scan_jitter_group(channels=0):
+    """Return the versioned ``blender2dkits.scan_jitter`` compositor node group (`channels`: an `fx.CHANNEL_PAIRS` index; the default
+    pair 'rb' is the group ``blender2dkits.scan_jitter``, the others ``blender2dkits.scan_jitter.<pair>``)."""
+    first, second = ('rgb'.index(c) for c in fx.CHANNEL_PAIRS[channels])
     params = (
         ('Amount', 6.0, 0.0, 4096.0),
         ('Band Height', 4.0, 1.0, 1024.0),
@@ -572,13 +602,14 @@ def ensure_scan_jitter_group():
         mid = disp(dx, 'Scan jitter (G/A)')
         left = disp(g.op('SUBTRACT', dx, cx), 'Scan jitter (R)')
         right = disp(g.op('ADD', dx, cx), 'Scan jitter (B)')
-        rr, _, _, ar_ = g.split_color(left)
-        _, gg, _, ag = g.split_color(mid)
-        _, _, bb, ab = g.split_color(right)
-        out_a = g.clamp01(g.op('MAXIMUM', ag, g.op('MAXIMUM', ar_, ab)))
-        return g.join_color(rr, gg, bb, out_a)
+        sl, sm, sr = g.split_color(left), g.split_color(mid), g.split_color(right)
+        out_a = g.clamp01(g.op('MAXIMUM', sm[3], g.op('MAXIMUM', sl[3], sr[3])))
+        rgb = list(sm[:3])
+        rgb[first], rgb[second] = sl[first], sr[second]      # the first channel follows the left copy, the second the right one
+        return g.join_color(*rgb, out_a)
 
-    return _comp_group('blender2dkits.scan_jitter', 1, params, build)
+    name = 'blender2dkits.scan_jitter' if channels == 0 else f'blender2dkits.scan_jitter.{fx.CHANNEL_PAIRS[channels]}'
+    return _comp_group(name, 1, params, build)
 
 
 @register('scan_jitter', 'comp',
@@ -588,13 +619,20 @@ def ensure_scan_jitter_group():
            Param('chromatic', 3.0, 'px', (None, None), 'horizontal R/B channel offset on active bands in px'),
            Param('seed', 1, '', (None, None), 'random seed selecting band pattern', keyable=False, type='int'),
            Param('evolution', 0.0, 'deg', (None, None), '4th noise coordinate W = evolution / 360 (key it to animate)'),
-           Param('mix', 1.0, '', (0.0, 1.0), 'effect mix (0 = off, 1 = full)')],
-          'Horizontal scan-band jitter with optional RGB chromatic split on active bands (`blender2dkits.scan_jitter` group).')
+           Param('mix', 1.0, '', (0.0, 1.0), 'effect mix (0 = off, 1 = full)'),
+           Param('channels', 0, '', (0, 5), "which two channels split on active bands: 0 'rb' (default), 1 'br', 2 'rg', 3 'gr', 4 'gb', "
+                 "5 'bg'; the effect also takes the names", keyable=False, type='int')],
+          'DEFAULT SPLITS RGB: chromatic=3 px shifts the red and blue channels on every active band (default channels="rb"), a colour fringe '
+          'on top of the band shift; chromatic=0 gives the pure shift. Horizontal scan-band jitter with an optional RGB chromatic split on '
+          'active bands (`blender2dkits.scan_jitter` group); channels picks which two channels split. Edges extend.',
+          factory=lambda amount=6.0, band_height=4.0, density=0.35, chromatic=3.0, seed=1, evolution=0.0, mix=1.0, channels='rb': dict(
+              amount=amount, band_height=band_height, density=density, chromatic=chromatic, seed=seed, evolution=evolution, mix=mix,
+              channels=fx.channel_pair(channels)))
 def _scan_jitter_fx(g, img, p, ctx):
     if _static_zero(p['mix']) or _static_zero(p['density']) or (_static_zero(p['amount']) and _static_zero(p['chromatic'])):
         return img
     n = g.node('CompositorNodeGroup', 'Scan jitter')
-    n.node_tree = ensure_scan_jitter_group()
+    n.node_tree = ensure_scan_jitter_group(p['channels'])
     core.put(g.tree, n.inputs['Image'], img)
     for key, sock in (('amount', 'Amount'), ('band_height', 'Band Height'), ('density', 'Density'),
                       ('chromatic', 'Chromatic'), ('seed', 'Seed'), ('evolution', 'Evolution'), ('mix', 'Mix')):

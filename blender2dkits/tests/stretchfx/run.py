@@ -25,6 +25,46 @@ result = bake.run(fx.pixel_sort(low=.2, high=.7), row / 255)
 assert np.array_equal(np.rint(result * 255), row[:, [2, 1, 4, 3, 5, 0]])
 print('PASS sparse luma range, stable ties and straight alpha')
 
+# pixel_sort axis: 'vertical' sorts inside each column, the same ordering rules as the rows
+col = row.transpose(1, 0, 2)
+vres = bake.run(fx.pixel_sort(low=.2, high=.7, axis='vertical'), col / 255)
+assert np.array_equal(np.rint(vres * 255), col[[2, 1, 4, 3, 5, 0]]), 'vertical sort of a column = horizontal sort of the same row'
+assert np.array_equal(np.rint(bake.run(fx.pixel_sort(low=.2, high=.7, axis='horizontal'), row / 255) * 255), row[:, [2, 1, 4, 3, 5, 0]])
+assert fx.pixel_sort().params['axis'] == 0 and fx.pixel_sort(axis='columns').params['axis'] == 1
+two = np.concatenate([row, row[:, ::-1]], axis=0)                         # 2 x 6: rows differ, columns do not sort like rows
+assert not np.array_equal(np.rint(bake.run(fx.pixel_sort(axis='vertical'), two / 255) * 255), np.rint(bake.run(fx.pixel_sort(), two / 255) * 255))
+try:
+    fx.pixel_sort(axis='diagonal')
+    raise AssertionError('axis=diagonal must raise')
+except ValueError:
+    pass
+print('PASS pixel_sort axis: vertical = per-column sort, default stays horizontal, bad name rejected')
+
+# pixel_stretch presets: the sets are applied first, explicit keywords win, bad names are rejected
+base_p = fx.pixel_stretch().params
+light, heavy = fx.pixel_stretch(preset='light').params, fx.pixel_stretch(preset='heavy').params
+assert light['stretch'] == .15 and heavy['stretch'] == 1.5 and light['progress'] == base_p['progress']
+assert fx.pixel_stretch(preset='frame').params == base_p
+assert fx.pixel_stretch(preset='light', stretch=.3).params['stretch'] == .3
+assert fx.pixel_stretch(direction=(0, 1)).params['direction_y'] == 1
+try:
+    fx.pixel_stretch(preset='huge')
+    raise AssertionError('unknown preset must raise')
+except ValueError:
+    pass
+psc = core.new_scene('Stretch presets', 1, 1, width=W, height=H)
+pgray = (((np.indices((H, W))[1] * 17 + np.indices((H, W))[0]) % W) * 3).astype(np.uint8)
+psrc = np.stack([pgray, pgray, pgray, np.full_like(pgray, 255)], axis=-1)
+pl = core.image_layer('PresetPattern', array=psrc, rect=(0, 0, W, H), interpolation="Closest")
+fx.add(pl, [fx.pixel_stretch(preset='light', jitter=0)])
+changed_light = int((np.abs(core.pixels(core.render(psc, [1], OUT / 'p_light')[0], alpha=True)[..., :3].astype(int) - psrc[..., :3]) > 2).any(-1).sum())
+psc = core.new_scene('Stretch presets 2', 1, 1, width=W, height=H)
+pl = core.image_layer('PresetPattern', array=psrc, rect=(0, 0, W, H), interpolation="Closest")
+fx.add(pl, [fx.pixel_stretch(preset='heavy', jitter=0)])
+changed_heavy = int((np.abs(core.pixels(core.render(psc, [1], OUT / 'p_heavy')[0], alpha=True)[..., :3].astype(int) - psrc[..., :3]) > 2).any(-1).sum())
+assert 0 < changed_light < changed_heavy, (changed_light, changed_heavy)
+print(f'PASS pixel_stretch presets: light changes {changed_light} px, heavy {changed_heavy} px of {W * H}; explicit keywords win; unknown preset rejected')
+
 sc = core.new_scene('Stretch stack', 1, 3, width=W, height=H)
 sc.render.compositor_device = 'CPU'
 sc.render.image_settings.color_mode = 'RGBA'

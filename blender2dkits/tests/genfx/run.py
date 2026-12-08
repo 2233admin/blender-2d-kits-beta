@@ -187,6 +187,92 @@ check(np.mean(on) > np.mean(off) + 3, f"ghosts lie on the axis through the frame
 f0 = flare("flare_off", brightness=0)
 check(float(f0.max()) == 0, "brightness 0: no flare")
 
+# ================================================================================ decoupling parameters
+print("== alpha / tint / saturation / operation / centre / seam")
+
+# four-colour gradient with alpha
+ACOLS = ["#ff3060ff", "#ffd04000", "#3080ffff", "#20e0a04d"]          # alphas 1, 0, 1, 0.3
+AV = np.array([core.rgba(c)[3] for c in ACOLS])
+BG = 0.5
+
+
+def fca_ref(blend_amount=100.0):
+    yy, xx = np.mgrid[0:H, 0:W] + 0.5
+    d = np.stack([np.hypot(xx - px, yy - py) for px, py in PTS])
+    w = ((d.min(0) + 1e-3) / (d + 1e-3)) ** (genfx.FOUR_COLOR_BLEND_K / blend_amount)
+    wa = w * AV[:, None, None]
+    col = np.einsum("khw,kc->hwc", wa, CV) / wa.sum(0)[..., None]
+    alpha = (wa.sum(0) / w.sum(0))[..., None]
+    return (alpha * col + (1 - alpha) * BG) * 255
+
+
+def fca():
+    core.color_layer("bg", (0, 0, W, H), (BG, BG, BG, 1.0), z=1)
+    genfx.four_color_gradient_layer("g", (0, 0, W, H), PTS, ACOLS, z=2)
+
+
+got = render("fc_alpha", fca)
+cmp("four_color_gradient with RGBA colours: alpha = sum(w a) / sum(w), colour weighted by w a, over a grey", got, fca_ref(), 2.0,
+    "four_color_gradient")
+check(float(np.abs(got[130:140, 195:205] - 127.5).max()) < 125 and float(np.abs(got[20:30, 218:226] - 127.5).max()) < 3.0,
+      f"the alpha-0 corner shows the grey below ({got[25, 222].round(0).tolist()}), the opaque ones show their colour")
+
+# light_rays / lens_flare: the default centre is the frame centre; an explicit one is unchanged
+core.new_scene("probe_centre", 1, 1, width=W, height=H)
+pr_ = fx.light_rays().params
+pf_ = fx.lens_flare().params
+check((pr_["center_x"], pr_["center_y"], pf_["center_x"], pf_["center_y"]) == (W / 2, H / 2, W / 2, H / 2),
+      f"light_rays / lens_flare without a centre use the frame centre ({pr_['center_x']}, {pr_['center_y']}) of this {W} x {H} scene")
+ex_ = fx.lens_flare(center=(10, 20)).params
+check((ex_["center_x"], ex_["center_y"]) == (10.0, 20.0), "an explicit centre is kept")
+fa = render("flare_defcen", lambda: core.color_layer("bg", (0, 0, W, H), "#000000", effects=[fx.lens_flare()]))
+fb = render("flare_expcen", lambda: core.color_layer("bg", (0, 0, W, H), "#000000", effects=[fx.lens_flare(center=(W / 2, H / 2))]))
+check(float(np.abs(fa - fb).max()) == 0, "lens_flare() renders the same as center=(W / 2, H / 2)")
+
+# lens_flare tint / saturation
+ft = flare("flare_tint", tint="#0000ff")
+check(float(ft[..., :2].max()) == 0 and float(ft[..., 2].max()) > 100,
+      f"lens_flare tint blue: R and G stay 0 (max {float(ft[..., :2].max()):.0f}), B carries the flare ({float(ft[..., 2].max()):.0f})")
+fs = flare("flare_sat0", saturation=0.0)
+check(float(np.abs(fs[..., 0] - fs[..., 1]).max()) <= 1 and float(np.abs(fs[..., 1] - fs[..., 2]).max()) <= 1
+      and float(np.abs(f1[..., 0] - f1[..., 2]).max()) > 10,
+      f"lens_flare saturation 0: the flare is grey (R = G = B within 1) while the preset is coloured "
+      f"(R - B up to {float(np.abs(f1[..., 0] - f1[..., 2]).max()):.0f})")
+fs2 = flare("flare_sat2", saturation=2.0)
+check(float(np.abs(fs2[..., 0] - fs2[..., 2]).max()) > float(np.abs(f1[..., 0] - f1[..., 2]).max()) + 5, "lens_flare saturation 2: more colour than the preset")
+
+# operation 'screen' on a bright layer
+GR = "#999999"
+
+
+def lit(tag, effect):
+    return render(tag, lambda: core.color_layer("bg", (0, 0, W, H), GR, effects=[effect]))
+
+
+fa_ = lit("flare_add", fx.lens_flare(center=FC))
+fsc = lit("flare_screen", fx.lens_flare(center=FC, operation="screen"))
+check(float(fsc.min()) >= 0.6 * 255 - 1 and float((fa_ - fsc).max()) > 8 and float((fsc - fa_).max()) <= 1,
+      f"lens_flare operation 'screen' on a 60 % grey: never above 'add' (max diff {float((fsc - fa_).max()):.0f}), keeps the layer, "
+      f"lower by up to {float((fa_ - fsc).max()):.0f} code values")
+SQG = (100, 50, 60, 60)
+ra = render("rays_add", lambda: core.color_layer("sq", SQG, GR, effects=[fx.light_rays(center=(170, 75), threshold=0.5, length=0.5)]))
+rs_ = render("rays_screen", lambda: core.color_layer("sq", SQG, GR, effects=[fx.light_rays(center=(170, 75), threshold=0.5, length=0.5,
+                                                                                         operation="screen")]))
+check(float((rs_ - ra).max()) <= 1 and float((ra - rs_).max()) > 8,
+      f"light_rays operation 'screen': never above 'add', lower by up to {float((ra - rs_).max()):.0f} code values on a lit layer")
+
+# cell pattern: seam width
+cs1 = cell("cell_seam1", cell_type="crystals", seam=1.0)
+check(float(np.abs(cs1 - c0).max()) == 0, "cell_pattern_layer seam=1 is the old result (crystals, max diff 0)")
+csn, csw = cell("cell_seam_n", cell_type="crystals", seam=0.4), cell("cell_seam_w", cell_type="crystals", seam=2.5)
+check(csn.mean() > c0.mean() + 4 and csw.mean() < c0.mean() - 4,
+      f"crystals seam: 0.4 thin {csn.mean():.1f} > 1 {c0.mean():.1f} > 2.5 wide {csw.mean():.1f} (mean level; wider seam = darker)")
+pl1, pl2 = cell("cell_pl1", cell_type="plates"), cell("cell_pl2", cell_type="plates", seam=3.0)
+check(pl2.mean() < pl1.mean() - 2, f"plates seam 3 darkens the tile seams ({pl1.mean():.1f} -> {pl2.mean():.1f})")
+kv = cell("cell_seam_key", (1, 3), keys=[dict(seam=0.4, frame=1, curve="linear"), dict(seam=2.5, frame=3)], cell_type="crystals")
+check(float(np.abs(kv[0] - csn).max()) <= 1 and float(np.abs(kv[1] - csw).max()) <= 1,
+      "key_cell_pattern(seam=): frame 1 = static 0.4, frame 3 = static 2.5")
+
 # ================================================================================ save + reopen
 print("== save / reopen")
 sc = core.new_scene("persist", 1, 3, width=W, height=H)

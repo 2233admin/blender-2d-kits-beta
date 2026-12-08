@@ -15,6 +15,11 @@ hs[0].key("amount", 1.0, 20)
 fx.catalog()                           # registry rows: id, stage, params (name, default, unit, range, doc), doc
 ```
 
+**Read this before putting an effect on a picture.** Every effect here is a building block you can hang on ANY layer or group (a headline, a card,
+a photo, a whole scene group), not only on the full frame. The colour filters change every pixel of the layer; `glow` / `drop_shadow` default to
+a BLACK halo UNDER the layer (see below); `chromatic_aberration` fringes red / blue. Before adding one, say what it changes and choose its colours
+from the picture's palette (the dominant / accent colours), the blend and the scope (which layer or group) on purpose.
+
 `fx.<name>(...)` returns plain data, `fx.Effect(id, params)` (all parameters, defaults filled in, validated: a wrong name, a
 non-number or an out-of-range value raises `ValueError` when the effect is built). Units are CSS: amounts are numbers
 (1 = 100 %), hue in degrees, blur / pixelate in output px. `fx.add` also takes a list. `fx.set` / `fx.add` / `fx.of` accept a
@@ -63,14 +68,14 @@ colour; each result is clamped to 0..1.
 | `opacity(amount=1)` | amount >= 0, clamped to 1 | `alpha * amount` (colour unchanged) |
 | `blur(sigma)` | `sigma_x`, `sigma_y` px; `fx.blur(6)`, `fx.blur((6, 2))`, `fx.blur(6, 2)` | the calibrated Gaussian of `blender2dkits.blur` on the premultiplied pass (the same call as `blur=`); keyed values use the calibration table at every frame |
 | `soft(sigma, mix)` | `sigma` px (static), `mix` 0..1 (keyable) | `mix(source, gaussian(source, sigma), mix)`, a sharp/blurred mix (measured on a production shot) |
-| `drop_shadow(dx, dy, blur, color)` | see below | CSS `drop-shadow()`: coloured, blurred (sigma = blur), offset alpha under the layer |
-| `glow(blur, color, strength, threshold, knee)` | see below | `min(1, strength * color.a * G(alpha * s))` under the layer; strength 1 and threshold 0 = `drop_shadow(0, 0, blur, color)`; `s` = the luma threshold, below |
-| `chromatic_aberration(amount, angle)` | see below | red -amount, blue +amount along the angle, green fixed; alpha = max |
+| `drop_shadow(dx, dy, blur, color, only)` | see below | CSS `drop-shadow()`: a BLACK (default), blurred (sigma = blur), offset copy of the alpha UNDER the layer; `only=1` returns just the shadow |
+| `glow(blur, color, strength, threshold, knee, mode, only)` | see below | DEFAULT = BLACK halo UNDER the layer: `min(1, strength * color.a * G(alpha * s))`; `mode='add'` / `'screen'` / `'over'` and `only=True` change how it meets the layer; strength 1 and threshold 0 = `drop_shadow(0, 0, blur, color)`; `s` = the luma threshold, below |
+| `chromatic_aberration(amount, angle, channels)` | see below | red -amount, blue +amount along the angle, green fixed (`channels='rb'`; other pairs `'br' 'rg' 'gr' 'gb' 'bg'`); alpha = max |
 | `levels(in_black, in_white, gamma, out_black, out_white, r, g, b)` | see "More effects" | Photoshop / AE Levels |
 | `gradient_map(stops)`, `duotone(dark, light)` | | luma -> colour ramp |
 | `threshold(level, softness)`, `posterize(levels)` | | black / white; N levels |
 | `color_matrix(matrix)`, `component_transfer(r, g, b, a)` | | SVG `feColorMatrix`, `feComponentTransfer` |
-| `vignette(amount, radius, softness, color, center)`, `displace(map, scale_x, scale_y, channel_x, channel_y)` | | comp stage |
+| `vignette(amount, radius, softness, color, center)`, `displace(map, scale_x, scale_y, channel_x, channel_y, edge)` | | comp stage |
 | `morphology(radius, operator='erode')` | `radius_x`, `radius_y` px (keyable), `operator` `'erode'` / `'dilate'` (static) | SVG `feMorphology`: per-channel min / max of the premultiplied RGBA over a (2 rx + 1) x (2 ry + 1) rectangle; see "morphology" below |
 | `pixelate(cell)` | `cx`, `cy` whole px >= 1 (static); `fx.pixelate(4)`, `fx.pixelate((7, 3))` | cell means of the premultiplied RGBA, grid from the frame top-left (see `docs/core.md`) |
 
@@ -88,7 +93,11 @@ I could not confirm it from a local source (`docs/remotion.md` assumes the same)
 All three run in the layer's compositor pass on the premultiplied RGBA, work on layers and groups, are stored and reported like
 the others, and survive save + reopen (`tests/fx_light`). Colour parameters (`color`) are a new parameter type, below.
 
-### `drop_shadow(dx=0, dy=0, blur=0, color='#000000')`
+### `drop_shadow(dx=0, dy=0, blur=0, color='#000000', only=False)`
+
+**Default is a BLACK shadow UNDER the layer.** It darkens whatever lies below the layer, and shows only where the layer is not opaque. Pass `color`
+(any palette colour, alpha = shadow strength) for another tint; `only=True` returns the shadow alone, a transparent layer with no source on top,
+to be composited by hand. It changes the picture by adding pixels around the layer; it goes on any layer or group.
 
 CSS `filter: drop-shadow(dx dy blur color)`. `dx`, `dy` px (CSS: +y is down; keyable, any real value), `blur` px >= 0 (keyable),
 `color` static. The layer's alpha `A` is shifted by `(dx, dy)`, blurred with `sigma = blur * DROP_SHADOW_SIGMA_PER_BLUR` (= 1.0),
@@ -122,7 +131,20 @@ Blurring uses `blur.gaussian` / `gaussian_calibrated` (keyed blur), so it is the
 Fractional offsets use the Translate node with bilinear interpolation; the translated mask is then resampled onto the frame grid
 (measured: without that step, a fractional offset also smeared the layer itself, 8 / 24 / 106 / 209 values on its edge; the Translate node moves the image's domain, and the next node combining it with another image resamples the other image. `fx._realize` adds the channel to `0 * alpha`, so only the mask is interpolated; edge values are now 255 / 128 exactly).
 
-### `glow(blur=0, color='#000000', strength=1, threshold=0, knee=0)`
+### `glow(blur=0, color='#000000', strength=1, threshold=0, knee=0, mode='under', only=False)`
+
+**The default is a BLACK glow UNDER the layer: `fx.glow(blur=12)` draws a dark halo, not a light one.** For a light glow pass a bright colour and
+`mode='add'` (the glow's light is added to the layer's own premultiplied colour, so the halo also brightens the layer where they overlap) or
+`mode='screen'`; or use `lookfx.ae_glow`. Choose the colour from the picture's palette (its highlight or accent), not white by habit.
+
+| `mode` | what happens |
+|---|---|
+| `'under'` (default) | glow composited BEHIND the layer (above) |
+| `'over'` | glow composited IN FRONT of the layer |
+| `'add'` | glow colour added to the layer colour (premultiplied, clamped to the alpha); alpha = union of layer and glow |
+| `'screen'` | the same with screen: `a + b - a b` |
+
+`only=True` outputs only the glow (no layer): a glow-only transparent layer for you to place and blend yourself. The glow goes on any layer or group.
 
 Outer glow: `glow_alpha = min(1, strength * color.a * G(A))`, `G` = the same blurred, unshifted alpha as in `drop_shadow`
 (`sigma = blur * 1.0`), colour `color.rgb`, composited under the layer. With `strength = 1` it is **pixel-identical** to
@@ -136,7 +158,11 @@ edge *below* the threshold: `s = 1` where `L >= threshold`, falling linearly to 
 built, so the output is **pixel-identical** to the render made before this parameter existed (`tests/fx_more` compares against stored renders). Only the glow's source is thresholded;
 the layer itself is drawn whole on top. Pixels with `L` within half-float noise of `threshold` (hard cut) may fall either way.
 
-### `chromatic_aberration(amount=0, angle=0)`
+### `chromatic_aberration(amount=0, angle=0, channels='rb')`
+
+`channels` picks the pair of channels that move: `'rb'` (default: red -amount, blue +amount, green stays), `'br'`, `'rg'`, `'gr'`, `'gb'`, `'bg'` (the first
+letter's channel moves by `-amount * d`, the second by `+amount * d`, the third stays). A red / blue split is the stock look; on a warm or
+cool palette pick the pair whose fringe colours belong to it. It colours edges only; `amount` 0 (default) is off.
 
 `amount` px (keyable, may be negative), `angle` degrees clockwise from +x (keyable; CSS y-down; 0 = horizontal). With
 `d = (cos angle, sin angle)` in CSS coordinates: the red channel's content moves by `-amount * d`, green stays, blue moves by
@@ -188,7 +214,7 @@ At pixel centre `(x, y)` (px, y down from the top): `u = (x - cx W) / (W / 2)`, 
 the premultiplied pass goes to `P + w * (alpha * color.rgb - P)` (= the straight colour `lerp(c, color.rgb, w)`, alpha unchanged). `amount`, `radius`, `softness`, `center_x`, `center_y`
 are keyable (`center` is two parameters); `color` is static. A static `amount = 0` builds nothing. Coordinates come from the compositor's Image Coordinates node.
 
-### `displace(map, scale_x=0, scale_y=None, channel_x='R', channel_y='G')`
+### `displace(map, scale_x=0, scale_y=None, channel_x='R', channel_y='G', edge='clip')`
 
 SVG `feDisplacementMap` on the premultiplied pass: `P'(x, y) = P(x + scale_x * (XC(x, y) - 0.5), y + scale_y * (YC(x, y) - 0.5))` with `y` down (CSS) and `XC`, `YC` the chosen channels of the map
 at the **same pixel** (SVG `in2`). `scale_y` defaults to `scale_x`; both keyable. Channels `'R' 'G' 'B' 'A'` (or 0..3; SVG's own default is A for both, here R and G, as nearly every map uses).
@@ -201,8 +227,7 @@ Built with the compositor Displace node (displacement in px, +y up, content move
   nearest sampling (`ctx.image(..., frame=True)`).
 - A layer as the map is **not supported** (the effect cannot reach another layer's pass; render it to a PNG or array first).
 - Sampling is **bilinear** (a fractional displacement blends the neighbours of the premultiplied pass). Browsers may differ (the spec leaves interpolation to the UA, and I believe Skia's displacement map
-  does not interpolate; not checked), so an exact browser match needs integer displacements. Outside the frame it samples **transparent black** (the Displace node's `Clip` extension), which is also what the
-  SVG spec says for out-of-input pixels as far as I remember. The tests compare the whole frame, border included.
+  does not interpolate; not checked), so an exact browser match needs integer displacements. Outside the frame it samples **transparent black** by default (the Displace node's `Clip` extension; SVG says the same for out-of-input pixels as far as I remember). `edge='extend'` repeats the border pixels, `edge='repeat'` tiles the frame; `edge` is static. The tests compare the whole frame, border included.
 - As for any effect, the module must be imported before opening a .blend that uses it; a numpy map is packed into the .blend, a path map needs the file at the same path.
 
 ### `morphology(radius, operator='erode')`
@@ -297,6 +322,10 @@ L = core.image_layer("x", path, rect, effects=[fx.luma_step(0.4)])
   parameters at the frame, the picture the effect received, size, the frame number unless `frame_dependent=False`); keep the function free of global state, because it is skipped on a cache hit. Bake effects are
   not keyed in the material: `fx.of(layer)[i].key(...)` works as for any parameter (`readback` shows the keys).
 - `ensure_material` tags every node it builds (`k2d_fx_role`, `k2d_fx_idx`) so `fx.set` can rebuild the segment; a builder needs nothing for that.
+
+### Namespaced ids, derive, chain, part (`forge`)
+
+A dotted id such as `local.ink_glitch` is registered like any other and called `fx.local.ink_glitch(...)` (the part before the dot becomes a namespace object on `fx`; it must not be the name of an existing `fx` attribute). `fx.make(id, *args, **kw)` builds an effect from an id string. `fx.derive(base, new_id, defaults=, lock=, add=, wrap=)`, `fx.chain(new_id, steps, expose=)` and `fx.part(effect, ...)` make new effects out of registered ones, and `fx.shader_run(g, img, steps)` runs shader builders inside a compositor graph (what `apply_comp` uses). They live in `blender2dkits.forge`; see [forge.md](forge.md).
 
 Re-register after a restart: effects live in the Python session, not in the .blend, so a script that opens a file with a custom
 effect in its stack must import the module that registers it first (an unknown id raises `ValueError` naming the id).

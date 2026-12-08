@@ -134,7 +134,7 @@ def _validate(meta, where):
     if mt and (not isinstance(mt, str) or _vt(mt) is None):
         raise PluginError(f'{where}: PLUGIN["min_toolkit"] must be a version string such as "0.1.0" (got {mt!r})')
     out = {'id': pid, 'version': ver, 'min_toolkit': mt, 'doc': str(meta.get('doc', '') or '')}
-    for k in ('effects', 'layers'):
+    for k in ('effects', 'layers', 'requires'):
         v = meta.get(k, []) or []
         if isinstance(v, str) or not all(isinstance(x, str) for x in v):
             raise PluginError(f'{where}: PLUGIN[{k!r}] must be a list of names (got {v!r})')
@@ -186,9 +186,17 @@ def _module_file(mod, folder=None):
 
 # ---------------------------------------------------------------- discovery
 
-def search_path():
-    """The folders of ``$BLENDER2DKITS_PLUGIN_PATH`` (os.pathsep separated), in order."""
+def _env_path():
     return [Path(p.strip()) for p in os.environ.get(ENV, '').split(os.pathsep) if p.strip()]
+
+
+def search_path():
+    """The folders plugins are looked for in, in order: those of ``$BLENDER2DKITS_PLUGIN_PATH`` (os.pathsep separated), then the
+    project-local ``k2d_local`` folders (`forge.roots`: registered with `forge.use`, or next to the open .blend file)."""
+    from . import forge
+    out = _env_path()
+    out += [p for p in forge.roots() if p not in out]
+    return out
 
 
 def _cand(meta, mod, folder, origin):
@@ -304,7 +312,11 @@ def _load_module(mod, folder, origin, want_id=None):
         f = _module_file(mod, folder) or _module_file(mod)
         meta = _static_meta(f) if f else None
         if meta is not None:
-            _check_toolkit(_validate(meta, where), where)
+            meta = _validate(meta, where)
+            _check_toolkit(meta, where)
+            for need in meta['requires']:                    # packs this one derives from, loaded first
+                if need not in _LOADED:
+                    load(need)
     elif folder is not None:
         have = getattr(sys.modules[mod], '__file__', '') or ''
         if have and Path(folder).resolve() not in Path(have).resolve().parents:
@@ -609,10 +621,13 @@ def _find_and_load(pid, e):
 
 
 def _looked_in(missing):
-    sp = search_path()
+    sp = _env_path()
+    from . import forge
+    local = forge.roots()
     eps = _entry_point_candidates()
     lines = ['looked in:',
              f'  - ${ENV}: ' + (', '.join(f'{p}' + ('' if p.is_dir() else ' (not a folder)') for p in sp) if sp else 'not set'),
+             '  - project k2d_local folders (forge.use(...), or next to the .blend): ' + (', '.join(str(p) for p in local) if local else 'none found'),
              f'  - Python entry points of group {GROUP!r}: ' + (', '.join(c['id'] for c in eps) if eps else 'none installed'),
              '  - sys.path, for the recorded module name']
     for pid, e in missing.items():

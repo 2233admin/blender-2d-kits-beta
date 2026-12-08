@@ -146,6 +146,8 @@ core.image_layer("hero", path, rect, effects=[
 4. 一个测试：渲染加误差，或者和规范、参考实现逐像素对比。测试固定合成设备。
 5. 文档 `docs/` 加一段；对照表（Remotion、AE、three.js）里加一行；新发现的 Blender 行为写进 `docs/notes/`；用 `catalog.write_api_md()` 重新生成 `docs/API.md`。
 
+项目里的临时工具集（拿现有效果改、拼、换公式，只在这个项目里用）走 `blender2dkits.forge`：效果放 `<项目>/k2d_local/<名字>.py`，id 是 `local.<名字>`，不进主包，仍然守本节的 1 到 5（函数、节点组、参数在物体上、测试、文档），`python -m blender2dkits.forge new` 生成骨架和测试。见 [docs/forge.md](docs/forge.md)。
+
 ## 7. 路线
 
 | 阶段 | 内容 | 依据 |

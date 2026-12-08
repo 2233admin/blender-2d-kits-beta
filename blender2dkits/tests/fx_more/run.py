@@ -221,7 +221,7 @@ NEW = {"levels": "shader", "gradient_map": "shader", "duotone": "shader", "thres
        "color_matrix": "shader", "component_transfer": "shader", "vignette": "comp", "displace": "comp"}
 for k, st in NEW.items():
     check(k in cat and cat[k]["stage"] == st and cat[k]["doc"], f"{k} registered, stage {st}, documented")
-check([p["name"] for p in cat["glow"]["params"]] == ["blur", "color", "strength", "threshold", "knee"], "glow: threshold and knee appended")
+check([p["name"] for p in cat["glow"]["params"]] == ["blur", "color", "strength", "threshold", "knee", "mode", "only"], "glow: threshold and knee, then mode and only, appended")
 check(fx.glow(5, "#ffcc00", 1.0).params["threshold"] == 0.0 and fx.glow(5, "#ffcc00", 1.0, None).params["threshold"] == 0.0,
       "glow threshold default / None = 0 (off)")
 rb = fx.parse_color
@@ -646,6 +646,32 @@ for name, mk, ref, ign in CASES:
         sc, L = build([*pre, mk(), fx.saturate(1.6)], name="ord2")
         c2, a2 = ref(Cin, A0)
         cmp(f"[{'blur(0), ' if pre else ''}{name}, saturate(1.6)] ({mode})", px(sc, f"ord_{name}_{mode}2"), premult(sat(c2, 1.6), a2), 2.0)
+
+# ---------------------------------------------------------------- displace edge
+print("== displace edge")
+ramp = np.zeros((N, N, 4), np.uint8)
+ramp[..., 0] = np.arange(N)[None, :]
+ramp[..., 1] = 40
+ramp[..., 2] = 90
+ramp[..., 3] = 255
+write_png_rgba(OUT / "ramp.png", ramp)
+PUSH = np.zeros((N, N, 2), np.float32)
+PUSH[..., 0] = 1.0                                           # R = 1, scale 60: the content moves 30 px LEFT, the right edge samples past the frame
+PUSH[..., 1] = 0.5
+res_edge = {}
+for e in ("clip", "extend", "repeat"):
+    sc = core.new_scene(f"edge_{e}", 1, 1, width=N, height=N)
+    core.data_image("edge_push", PUSH)
+    core.image_layer("ramp", OUT / "ramp.png", (0, 0, N, N), z=1, interpolation="Closest",
+                     effects=[fx.displace(map="edge_push", scale_x=60, scale_y=0, edge=e)])
+    res_edge[e] = px(sc, f"disp_edge_{e}")
+col_in, col_out = 100, 245                                   # col_out samples source x = 275 (outside), col_in samples x = 130
+check(all(abs(res_edge[e][128, col_in, 0] - 130) <= 1.5 for e in res_edge), "displace: inside the frame the three edge modes agree (source x 130)")
+check(res_edge["clip"][128, col_out, 2] < 5, f"displace edge='clip' (default): past the source's edge is transparent ({res_edge['clip'][128, col_out]})")
+check(abs(res_edge["extend"][128, col_out, 0] - 255) <= 1.5 and abs(res_edge["extend"][128, col_out, 2] - 90) <= 1.5,
+      f"displace edge='extend': past the edge repeats the last column ({res_edge['extend'][128, col_out].round(1)}, expect R 255, B 90)")
+check(abs(res_edge["repeat"][128, col_out, 0] - ((275 + 0) % 256)) <= 1.5 and abs(res_edge["repeat"][128, col_out, 2] - 90) <= 1.5,
+      f"displace edge='repeat': past the edge wraps round (R {res_edge['repeat'][128, col_out, 0]:.1f}, expect {275 % 256})")
 
 # ---------------------------------------------------------------- save + reopen
 print("== save / reopen")

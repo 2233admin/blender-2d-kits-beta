@@ -23,15 +23,27 @@ h.key("height", 0.0, 1, curve="ease-out"); h.key("height", 0.8, 20)
 | `bulge` | AE Bulge; CC Lens (approximate) | Image Coordinates + Math -> Map UV |
 | `scan_jitter` | Analog / CRT scan-band glitch shift | Image Coordinates + Noise Texture (4D) -> Displace (`blender2dkits.scan_jitter`) |
 
+**What they change, and how to use them as building blocks.** These effects only move pixels (and, for the two chromatic options, shift
+the red / blue channels): they never recolour the picture, so no palette matching is needed, except for the fringe colours of
+`scan_jitter` (**on by default**, see below), `optics_compensation(chromatic=)` and `lens_distortion(chromatic=)`. Each one works on any layer
+or group (`fx.add(layer_or_group, fx.wave_warp(...))`): put it on ONE element (a headline, a card, a photo) to wobble just that, not on the whole
+frame; on a group it warps the group's composite. Past the frame edge a warp reads transparent black by default; pass `edge='extend'` (smear the
+border pixels) or `edge='repeat'` (tile the frame) when the displaced border must not show the backdrop. The `chromatic` fringes are red /
+blue; pass `channels=` (`'rb'` default, `'br'`, `'rg'`, `'gr'`, `'gb'`, `'bg'`: the first letter's channel moves one way, the second the
+other, the third stays) to fringe in the pair that suits your palette (for a warm orange / teal picture `'rg'` or `'gb'` fringes look
+less like stock RGB glitch than red / blue does).
+
 Conventions, as in the rest of the kit:
 
 - Positions are frame px: origin at the top left, x right, y **down**. Angles are degrees.
-- Every number is a keyable parameter (`fx.of(L)[i].key(param, value, frame, curve=)`). Only the mode switches are static:
-  `displacement`, `orientation`, `reverse`, `fit`, `wave_type` (keying one raises `ValueError`; change it with `fx.set`).
+- Every number is a keyable parameter (`fx.of(L)[i].key(param, value, frame, curve=)`). Only the mode switches and integer seeds are static:
+  `displacement`, `orientation`, `reverse`, `fit`, `wave_type`, `edge`, `channels` and the `seed`s (keying one raises `ValueError`; change
+  it with `fx.set`).
 - Mode switches are stored as whole numbers; the `fx.<id>(...)` call also takes their names (table of each effect).
-- Defaults that depend on the frame (a centre, the corner pins) are filled in from the current scene's size when the effect
-  is made, and stored as plain numbers.
-- Sampling is bilinear. Outside the frame reads transparent black.
+- Defaults that depend on the frame (a centre, the corner pins) follow the current scene's size: the effect is made with them filled in
+  and stores plain numbers, and `fx.catalog()` shows the live value (the 1920 x 1080 numbers in the registry are only the nominal values).
+- Sampling is bilinear. Outside the frame reads transparent black unless `edge=` says otherwise (`'clip'` default, `'extend'`, `'repeat'`;
+  on `turbulent_displace`, `corner_pin`, `optics_compensation`, `wave_warp`, `bulge` and `fx.displace`).
 - A static value that switches the effect off (amount 0, height 0, fov 0) builds no nodes at all: the layer is untouched.
 - In a warp, "the pixel at p shows the source at s" means: output(p) = input(s). Content moves by p - s.
 
@@ -46,7 +58,7 @@ Conventions, as in the rest of the kit:
 | Lens Distortion | a pixel at per-axis normalised radius `rho_s` (x by W / 2, y by H / 2) appears at `rho_o = (1 + d) rho_s / (1 + d rho_s^2)`; edge midpoints stay. With Fit (d > 0) the inner scale is `1 / (1 + 2 d)` instead of `1 / (1 + d)`. The lens centre is the centre of the node's input domain: a Translate or Scale before the node does not move it (tried). |
 | Scene Time | `Seconds` = frame / fps (frame 1 at 30 fps = 1/30 s). |
 
-## `turbulent_displace(amount=50, size=100, offset=(0, 0), complexity=1, evolution=0, displacement='turbulent')`
+## `turbulent_displace(amount=50, size=100, offset=(0, 0), complexity=1, evolution=0, displacement='turbulent', edge='clip', seed=0, roughness=0.5, lacunarity=2.0)`
 
 AE Turbulent Displace. The layer is pushed around by smooth fractal noise.
 
@@ -58,10 +70,14 @@ AE Turbulent Displace. The layer is pushed around by smooth fractal noise.
 | `complexity` | | Complexity | octaves: Noise Texture `Detail = complexity - 1` (1..16) |
 | `evolution` | deg | Evolution | 4th noise coordinate `W = evolution / 360`. Key it to animate |
 | `displacement` | static | Displacement | 0 `'turbulent'`, 1 `'bulge'`, 2 `'twist'`, 3 `'horizontal'`, 4 `'vertical'` |
+| `edge` | static | | `'clip'` (default), `'extend'`, `'repeat'`: what a displaced pixel reads when it lands past the frame |
+| `seed` | static int | Random Seed | a different noise field per integer (0 = the default field); moves the field by `seed * 101.7` along the W axis |
+| `roughness` | 0..1 | | fBM roughness (gain per octave); only matters with `complexity` > 1. Default 0.5 |
+| `lacunarity` | 0.5..16 | | fBM lacunarity (frequency step per octave); only matters with `complexity` > 1. Default 2 |
 
-How it is built. Noise Texture node, 4D, FBM, normalised, Scale 1, Roughness 0.5, Lacunarity 2, on
-`q = ((x - offset_x) / size, (y - offset_y) / size)` (pixel centres, screen px), `W = evolution / 360`. The content moves by `d`
-(Displace node, bilinear, Clip):
+How it is built. Noise Texture node, 4D, FBM, normalised, Scale 1, Roughness `roughness`, Lacunarity `lacunarity`, on
+`q = ((x - offset_x) / size, (y - offset_y) / size)` (pixel centres, screen px), `W = evolution / 360 + 101.7 * seed`. The content moves by `d`
+(Displace node, bilinear, `edge`):
 
 | displacement | d |
 |---|---|
@@ -80,14 +96,15 @@ Perlin, not AE's: judge by feature size and motion, tune `amount` by eye.
 Not supported: the Smoother / Cross displacement types (use a lower complexity), Pinning (mask the result instead), Resize Layer
 (the pass is frame-sized), Cycle Evolution.
 
-## `corner_pin(upper_left, upper_right, lower_left, lower_right, source=None)`
+## `corner_pin(upper_left, upper_right, lower_left, lower_right, source=None, edge='clip')`
 
 AE Corner Pin. A projective (perspective) warp that moves four corners to four pins.
 
 | parameter | unit | meaning |
 |---|---|---|
 | `ul_x`, `ul_y`, `ur_x`, `ur_y`, `ll_x`, `ll_y`, `lr_x`, `lr_y` | px | the pins (upper left, upper right, lower left, lower right) |
-| `src_x`, `src_y`, `src_w`, `src_h` | px | the rect whose corners are pinned. Default: the whole frame |
+| `src_x`, `src_y`, `src_w`, `src_h` | px | the rect whose corners are pinned. Default: the whole frame (the scene's size) |
+| `edge` | static | `'clip'` (default: transparent outside the quad), `'extend'`, `'repeat'` |
 
 - `fx.corner_pin((x, y), (x, y), (x, y), (x, y))` in AE's order. An omitted corner stays where it is.
 - AE pins the **layer's** corners. The layer pass here is frame-sized, so for a layer smaller than the frame pass its rect:
@@ -97,7 +114,7 @@ AE Corner Pin. A projective (perspective) warp that moves four corners to four p
 - Bilinear, transparent outside the quad. The node antialiases the quad's edges.
 - A degenerate quad (three pins on a line) gives garbage, as in AE.
 
-## `optics_compensation(fov=0, reverse=False, center=None, orientation='horizontal', chromatic=0)`
+## `optics_compensation(fov=0, reverse=False, center=None, orientation='horizontal', chromatic=0, channels='rb', edge='clip')`
 
 AE Optics Compensation, as a Map UV warp (circular, about any centre).
 
@@ -107,7 +124,9 @@ AE Optics Compensation, as a Map UV warp (circular, about any centre).
 | `reverse` | static | Reverse Lens Distortion | 0: barrel / fisheye (the middle bulges). 1: pincushion (undistorts a fisheye) |
 | `center_x`, `center_y` | px | View Center | default: the frame centre |
 | `orientation` | static | FOV Orientation | 0 `'horizontal'` (R0 = W / 2), 1 `'vertical'` (R0 = H / 2), 2 `'diagonal'` (R0 = half the diagonal) |
-| `chromatic` | px | (none) | lens fringe: red samples `chromatic` px further out, blue further in, at radius R0 (scales with the radius) |
+| `chromatic` | px | (none) | lens fringe: the first channel of `channels` (red) samples `chromatic` px further out, the second (blue) further in, at radius R0 (scales with the radius). 0 = off |
+| `channels` | static | (none) | which two channels fringe: `'rb'` (default), `'br'`, `'rg'`, `'gr'`, `'gb'`, `'bg'`; the third channel stays |
+| `edge` | static | | `'clip'` (default), `'extend'`, `'repeat'` at the frame border. The area past the lens limit (`rho t >= 90 deg`) stays transparent whatever `edge` is |
 
 Formula. `rho = |p - c| / R0`, `t = fov / 2`. The pixel at p shows the source at `c + (p - c) * rho_s / rho`, with
 
@@ -142,7 +161,7 @@ Measured model (see the node table): `rho_o = (1 + d) rho_s / (1 + d rho_s^2)`, 
 in both; the node's ellipse still differs from AE's circle). With `chromatic` the node also rescales the picture a little and
 averages the channels along their paths; that part is the node's own and is not modelled here.
 
-## `wave_warp(wave_type='sine', height=10, width=40, direction=90, speed=1, phase=0)`
+## `wave_warp(wave_type='sine', height=10, width=40, direction=90, speed=1, phase=0, edge='clip')`
 
 AE Wave Warp. A travelling transverse wave.
 
@@ -154,6 +173,7 @@ AE Wave Warp. A travelling transverse wave.
 | `direction` | deg | Direction | travel direction, clockwise from up. 90 = waves travel right and pixels move up / down |
 | `speed` | cycles / s | Wave Speed | driven by the scene clock |
 | `phase` | deg | Phase | 360 = one cycle |
+| `edge` | static | | `'clip'` (default), `'extend'`, `'repeat'` |
 
 Formula. Travel `t = (sin a, -cos a)`, displacement direction `n = (cos a, sin a)` (screen, y down; `a` = direction).
 `u = (p . t) / width - speed * seconds + phase / 360`, `d = height * wave(u)`, and the content moves by `d n`.
@@ -171,7 +191,7 @@ seconds` (not the integral of the speed), so a speed ramp makes the wave jump; k
 Not supported: Circle, Semicircle, Uncircle, Noise, Smooth Noise wave types; Pinning.
 The sign of `n` (which way a positive sine moves first) is assumed, not checked against AE.
 
-## `bulge(center=None, radius=50, height=1, radius_y=None)`
+## `bulge(center=None, radius=50, height=1, radius_y=None, edge='clip')`
 
 AE Bulge. A smooth magnifier (or pinch) inside an ellipse.
 
@@ -180,6 +200,7 @@ AE Bulge. A smooth magnifier (or pinch) inside an ellipse.
 | `center_x`, `center_y` | px | Bulge Center | default: the frame centre |
 | `radius_x`, `radius_y` | px | Horizontal / Vertical Radius | `radius=r` sets both, `radius=(rx, ry)` each |
 | `height` | -4..4 | Bulge Height | > 0 bulge, < 0 pinch, 0 = off |
+| `edge` | static | | `'clip'` (default), `'extend'`, `'repeat'` (only matters when the ellipse reaches the frame border) |
 
 Formula. `q^2 = ((x - cx) / rx)^2 + ((y - cy) / ry)^2`, `f = max(0, 1 - q^2)^2`,
 `a = clamp(height * BULGE_GAIN, -1.2, 0.95)`. The pixel at p shows the source at `p - a f (p - c)`.
@@ -192,7 +213,9 @@ Formula. `q^2 = ((x - cx) / rx)^2 + ((y - cy) / ry)^2`, `f = max(0, 1 - q^2)^2`,
 
 ## Scan Jitter
 
-`fx.scan_jitter(amount=6.0, band_height=4.0, density=0.35, chromatic=3.0, seed=1, evolution=0.0, mix=1.0)`
+`fx.scan_jitter(amount=6.0, band_height=4.0, density=0.35, chromatic=3.0, seed=1, evolution=0.0, mix=1.0, channels='rb')`
+
+**Default splits RGB.** `chromatic=3.0` is on out of the box: on every active band the red and blue channels move 3 px apart on top of the band shift, which tints the edges red / cyan. Pass `chromatic=0` for the plain shift, or `channels=` (`'rb'` default, `'br'`, `'rg'`, `'gr'`, `'gb'`, `'bg'`) to split another channel pair.
 
 Horizontal scan-band displacement and optional R/B split glitch backed by reusable compositor node group `blender2dkits.scan_jitter` (`distortfx.ensure_scan_jitter_group()`, tagged `is_strip_modifier = True` and `allow_usage_in_scene_compositor_effect = True`). Quantizes vertical pixel index into discrete horizontal slices rather than smooth sinusoidal displacement.
 
@@ -204,19 +227,21 @@ Horizontal scan-band displacement and optional R/B split glitch backed by reusab
 | `band_height` | px | yes | scan band height (`>= 1 px`; non-integer heights vary row count per band) |
 | `density` | 0..1 | yes | fraction of scan bands firing (`0 = off`) |
 | `chromatic` | px | yes | horizontal R/B separation across active bands |
-| `seed` | | yes | noise seed selecting active bands and directions |
+| `seed` | | no (static) | noise seed selecting active bands and directions; change it with `fx.set`, not with keys |
+| `channels` | static | no | the channel pair `chromatic` splits (default `'rb'`: red -, blue +, green stays) |
 | `evolution` | deg | yes | 4D noise phase for keyframed glitches |
 | `mix` | 0..1 | yes | effect mix (`0 = off`) |
 
 ```python
 from blender2dkits import core, fx, distortfx
 sc = core.new_scene("scan_jitter_demo", 1, 24, width=1280, height=720)
-L = core.text_layer("HUD", "SYSTEM", (200, 300), size=120, color="#ECECE9",
-                    effects=[fx.scan_jitter(amount=10.0, band_height=6.0, density=0.45, chromatic=4.0)])
+from blender2dkits import text
+L = text.text_layer("HUD", "SYSTEM", "Barlow", 120, x=200, y=300, color="#ECECE9",     # your palette's light tone
+                    effects=[fx.scan_jitter(amount=10.0, band_height=6.0, density=0.45, chromatic=4.0, channels="rb")])
 fx.of(L)[0].key("evolution", 0.0, 1, curve="linear"); fx.of(L)[0].key("evolution", 360.0, 24)
 ```
 
-- **Difference vs `wave_warp` / boundaries**: moves rows purely horizontally in crisp rectangular slices (`max |dy| <= 0.5 px`), whereas `wave_warp` bends smoothly across arbitrary directions. Sampling uses `Clip` bounds outside the displaced frame edge; static `amount=0`, `density=0`, or `mix=0` inserts no nodes (`max diff 0`).
+- **Difference vs `wave_warp` / boundaries**: moves rows purely horizontally in crisp rectangular slices (`max |dy| <= 0.5 px`), whereas `wave_warp` bends smoothly across arbitrary directions. Sampling uses `Extend` bounds outside the displaced frame edge (the edge pixels repeat; there is no `edge=` option here); static `amount=0`, `density=0`, or `mix=0` inserts no nodes (`max diff 0`).
 - **Verification**: `python tools/run.py tests/distortfx/run.py` checks horizontal-only banded displacement (`within-band std <= 0.6 px`, `max |dy| <= 0.5 px`), active fraction (`0.1..0.85`), R/B split holding G invariant (`<= 1.0`), deterministic `seed`/`evolution`, standalone node group parity (`max diff <= 1.0`), and `.blend` save/reopen exact pixel match (`max diff 0`).
 
 ## In the node editor

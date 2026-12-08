@@ -15,6 +15,10 @@ y(s), which is the CSS definition. (x1, x2 must lie in 0..1 as in CSS; y may ove
 timing function of the segment that STARTS at that key (like CSS keyframes); it is remembered in the ID property
 ``k2d_anim_curves`` of the animated ID, so handles stay right when more keys are inserted later.
 
+`ease` also keys Blender 3D objects and data: a camera's ``location`` and ``rotation_euler``, ``camera.data`` ``lens``, a light's
+``energy``. Use a film curve for camera moves (``'cinema'``, see `docs/curves.md`). Curve values without Blender (numpy effects, ramps):
+`blender2dkits.curves.value / remap / ramp`. `in_hold_out` keys enter - drift - exit in one call; `ease_lens` zooms a lens evenly in field of view.
+
 Anchored transforms
 -------------------
 Scale / rotation / position about a pixel anchor are done with a pivot empty ``<layer>.xform`` placed at the anchor
@@ -49,7 +53,7 @@ from mathutils import Matrix, Vector
 from . import core, curves as _library
 
 S = core.S
-__all__ = ['PRESETS', 'ease', 'cubic_bezier_value', 'parse_curve', 'key_scale', 'key_rotation', 'key_position',
+__all__ = ['PRESETS', 'ease', 'in_hold_out', 'ease_lens', 'cubic_bezier_value', 'parse_curve', 'key_scale', 'key_rotation', 'key_position',
            'rig', 'anchor_of', 'parallax', 'parallax_info', 'clear_keys',
            'stagger', 'stagger_frames', 'wiggle', 'loop', 'loop_info', 'follow_path', 'key_skew', 'skew_info', 'procs',
            'shake', 'parent', 'parent_of']
@@ -121,10 +125,12 @@ def _rebuild(t, prop):
             native = _library._native_spec(c)
             if native is not None:
                 _library._apply_native(kp, native)
-            elif c == 'step':
-                kp.interpolation = 'CONSTANT'
-            elif c == 'linear':
-                kp.interpolation = 'LINEAR'
+            elif c in ('step', 'linear'):
+                kp.interpolation = 'CONSTANT' if c == 'step' else 'LINEAR'
+                # A key with one FREE and one auto handle gets its FREE handle moved when Blender recalculates, which bent
+                # the Bezier segment next to a linear or step one. Both FREE keeps the neighbours' handles where we put them.
+                kp.handle_right_type = 'FREE'
+                nxt.handle_left_type = 'FREE'
             else:
                 x1, y1, x2, y2 = c
                 f0, v0 = kp.co
@@ -169,6 +175,36 @@ def ease(target, data_path, keys, curve='ease-out'):
     for i, (f, v) in enumerate(keys):
         _key(target, data_path, v, f, parsed[i] if i < n else 'linear', record=i < n)
     return _resolve(target)
+
+
+def in_hold_out(target, prop, frames, values, curves=('ease-out-expo', 'drift', 'ease-in-cubic')):
+    """Enter, drift, leave in one call: four keys, three segments.
+
+    ``frames=(start, land, leave, end)`` and ``values=(from, land_value, leave_value, to)``. The first segment runs
+    ``start -> land`` from ``from`` to ``land_value`` (the entrance), the second ``land -> leave`` from ``land_value`` to
+    ``leave_value`` (the hold: a slow drift, or no change at all when the two are equal), the third ``leave -> end`` to
+    ``to`` (the exit). ``curves`` is one curve per segment. A value may be a number or a tuple for array properties
+    (``location``, ``scale``). At 60 fps: entrance 12-24 frames, exit 8-14 frames. Returns the keyed object."""
+    frames, values, curves = list(frames), list(values), list(curves)
+    if len(frames) != 4 or len(values) != 4 or len(curves) != 3:
+        raise ValueError('in_hold_out needs 4 frames, 4 values and 3 curves')
+    if any(b <= a for a, b in zip(frames, frames[1:])):
+        raise ValueError('frames must increase: (start, land, leave, end)')
+    return ease(target, prop, list(zip(frames, values)), curves)
+
+
+def ease_lens(camera, keys, curve='cinema', optical=True, step=1):
+    """Key a camera's focal length through ``keys=[(frame, lens_mm), ...]``. ``camera`` is a camera object or camera data.
+
+    ``optical=True`` (default) runs ``1/lens`` through the curve, one linear key every ``step`` frames, so the field of view
+    changes more evenly (`curves.optical_zoom`). ``optical=False`` keys the lens itself with the curve like `ease`: the plain
+    F-curve, the right choice when you will edit the handles. ``curve`` is one curve or a list per segment."""
+    data = getattr(camera, 'data', camera)
+    if not optical:
+        return ease(data, 'lens', [(f, float(l)) for f, l in keys], curve)
+    for frame, lens in _library.optical_zoom(keys, curve, step):
+        _key(data, 'lens', lens, frame, 'linear', record=False)
+    return camera
 
 
 # ---------------------------------------------------------------- anchored transforms

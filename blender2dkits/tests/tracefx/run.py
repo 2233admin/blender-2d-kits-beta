@@ -330,6 +330,213 @@ ok(float(im_hud[143, 75, :3].mean()) > float(vellum_patch.mean()) + 20.0,
    f'holographic_hud backlit glow ring pops ({im_hud[143, 75, :3].mean():.1f} vs {vellum_patch.mean():.1f})')
 
 
+# ---------------------------------------------------------------- 8c. Light/high-key airy presets (airy_veil & tinted_glass_veil)
+for expected_old in ('clean_vellum', 'soft_ink_bleed', 'heavy_bleed', 'ghost_diffused',
+                     'backlit_white', 'ribbed_satin', 'double_sided', 'holographic_hud'):
+    ok(expected_old in tracefx.STYLE_PRESETS, f'legacy preset {expected_old} preserved')
+for new_preset in ('airy_veil', 'tinted_glass_veil'):
+    ok(new_preset in tracefx.STYLE_PRESETS, f'new light preset {new_preset} registered')
+    ok(0.15 <= tracefx.STYLE_PRESETS[new_preset]['paper_opacity'] <= 0.32,
+       f'{new_preset} paper_opacity in airy range ({tracefx.STYLE_PRESETS[new_preset]["paper_opacity"]})')
+
+# Compare airy_veil and tinted_glass_veil vs clean_vellum over a bright blue sky + accent bar
+def _render_sky_preset(preset_name):
+    sc_air = new_scene(f'sky_{preset_name}', 240, 160)
+    core.color_layer('sky', (0, 0, 240, 160), '#74b9f0', z=0)
+    core.color_layer('sun_accent', (60, 55, 120, 50), '#e85d3f', z=1)
+    ink_lbl = core.color_layer('lbl', (75, 115, 90, 12), '#ffffff', z=10)
+    tracefx.trace_sheet(
+        name=f's_{preset_name}', z=20, bounds=(40, 25, 160, 110), corner_radius=6.0,
+        content=[ink_lbl], mode='single_color', preset=preset_name, scale=1.0,
+    )
+    return render_one(sc_air, f'sky_{preset_name}')
+
+im_airy = _render_sky_preset('airy_veil')
+im_glass = _render_sky_preset('tinted_glass_veil')
+im_heavy = _render_sky_preset('clean_vellum')
+
+# Over the coral sun_accent inside the sheet (y=75, x=120), airy/tinted glass preserve much more red-blue chroma than opaque clean_vellum
+chroma_airy = float(im_airy[75, 120, 0]) - float(im_airy[75, 120, 2])
+chroma_glass = float(im_glass[75, 120, 0]) - float(im_glass[75, 120, 2])
+chroma_heavy = float(im_heavy[75, 120, 0]) - float(im_heavy[75, 120, 2])
+ok(chroma_airy > chroma_heavy + 15.0 and chroma_glass > chroma_heavy + 10.0,
+   f'airy presets preserve underlying chroma vs clean_vellum (airy={chroma_airy:.1f}, glass={chroma_glass:.1f}, vellum={chroma_heavy:.1f})')
+# Sky tint stays cool blue (B > R) inside the airy sheet rather than washing out to flat warm grey
+ok(float(im_airy[35, 60, 2]) > float(im_airy[35, 60, 0]) + 20.0,
+   f'airy_veil keeps sky cool blue tint ({tuple(int(v) for v in im_airy[35, 60, :3])})')
+ok(float(im_glass[35, 60, 2]) > float(im_glass[35, 60, 0]) + 20.0,
+   f'tinted_glass_veil keeps sky cool blue tint ({tuple(int(v) for v in im_glass[35, 60, :3])})')
+
+
+# ---------------------------------------------------------------- 8d. Decoupling switches: paper_blend, output veil/mask, bleed constants,
+#                                                                    homogenize vignette / subtle, trace_layer tint, light ink, HUD passthrough
+_W, _H = 200, 120
+_BOX = (50, 30, 100, 60)
+
+
+def _scene_flat(name, bg_hex):
+    s_ = new_scene(name, _W, _H, 1, 2)
+    core.color_layer('bg', (0, 0, _W, _H), bg_hex, z=0)
+    return s_
+
+
+def _paper_render(name, bg_hex='#808080', **kw):
+    s_ = _scene_flat(name, bg_hex)
+    base = dict(box=_BOX, paper_color='#999999', paper_opacity=0.6, absorption=0.0, fiber_strength=0.0,
+                diffusion=0.0, shadow_opacity=0.0, rim_strength=0.0, scale=1.0)
+    base.update(kw)
+    comp.adjustment_layer('v', z=10, effects=[fx.trace_paper(**base)])
+    return render_one(s_, name)
+
+
+im_pn = _paper_render('pb_normal')
+im_pm = _paper_render('pb_multiply', paper_blend='multiply')
+im_ps = _paper_render('pb_screen', paper_blend='screen')
+im_po = _paper_render('pb_overlay', paper_blend='overlay')
+cy_, cx_ = 60, 100
+vn, vm, vs, vo = (float(im[cy_, cx_, :3].mean()) for im in (im_pn, im_pm, im_ps, im_po))
+ok(vm < vn - 12.0 and vs > vn + 8.0, f'paper_blend multiply darkens / screen lightens vs normal ({vm:.1f} < {vn:.1f} < {vs:.1f})')
+ok(abs(vo - vn) > 3.0 or abs(vo - vm) > 3.0, f'paper_blend overlay differs from normal / multiply ({vo:.1f})')
+ok(np.abs(im_pm[5, 5, :3].astype(int) - im_pn[5, 5, :3].astype(int)).max() == 0, 'paper_blend leaves pixels outside the sheet untouched')
+# Hue: a saturated blue backdrop under an orange paper keeps its blue under multiply, loses it under normal
+im_hn = _paper_render('pb_hue_n', '#2f7bd8', paper_color='#f0a050')
+im_hm = _paper_render('pb_hue_m', '#2f7bd8', paper_color='#f0a050', paper_blend='multiply')
+ok(float(im_hm[cy_, cx_, 2]) > float(im_hm[cy_, cx_, 0]) + 10.0 and float(im_hn[cy_, cx_, 0]) > float(im_hn[cy_, cx_, 2]),
+   f'multiply paper keeps blue hue, normal paper turns warm (mult={tuple(int(v) for v in im_hm[cy_, cx_, :3])}, '
+   f'normal={tuple(int(v) for v in im_hn[cy_, cx_, :3])})')
+
+
+def _veil_scene(name, output, **kw):
+    s_ = _scene_flat(name, '#203040')
+    base = dict(box=_BOX, corner_radius=10.0, paper_color='#ff8800', paper_opacity=0.5, absorption=0.0,
+                fiber_strength=0.0, diffusion=0.0, shadow_opacity=0.0, rim_strength=0.0, output=output, scale=1.0)
+    base.update(kw)
+    core.color_layer('film', (0, 0, _W, _H), '#ffffff', z=5, effects=[fx.trace_paper(**base)])
+    return render_one(s_, name)
+
+
+im_vl = _veil_scene('veil_layer', 'veil')
+im_cmp = _paper_render('veil_composite_ref', '#203040', paper_color='#ff8800', paper_opacity=0.5, corner_radius=10.0)
+im_bg = _scene_flat('veil_bg', '#203040')
+im_bgr = render_one(im_bg, 'veil_bg')
+veil_mae = float(np.abs(im_vl[..., :3].astype(float) - im_cmp[..., :3].astype(float)).mean())
+ok(veil_mae < 1.0, f"output='veil' as a layer composites like the in-place sheet (diffusion 0, no fibres) (MAE={veil_mae:.3f})")
+ok(np.abs(im_vl[5, 5, :3].astype(int) - im_bgr[5, 5, :3].astype(int)).max() == 0,
+   "output='veil' is transparent outside the sheet (backdrop unchanged)")
+ok(float(im_vl[cy_, cx_, 0]) > float(im_bgr[cy_, cx_, 0]) + 40.0, f"output='veil' tints the area inside the sheet ({int(im_vl[cy_, cx_, 0])} vs {int(im_bgr[cy_, cx_, 0])})")
+im_mk = _veil_scene('veil_mask', 'mask')
+ok(int(im_mk[cy_, cx_, 0]) > 245 and int(im_mk[5, 5, 0]) < 8 and int(im_mk[cy_, cx_, 1]) == int(im_mk[cy_, cx_, 0]),
+   f"output='mask' gives a white sheet shape on black ({int(im_mk[cy_, cx_, 0])} inside, {int(im_mk[5, 5, 0])} outside)")
+im_vs = _veil_scene('veil_shadow', 'veil', shadow_opacity=0.8, shadow_dx=6.0, shadow_dy=6.0, shadow_blur=3.0)
+ok(float(im_vs[92, 80, :3].mean()) < float(im_bgr[92, 80, :3].mean()) - 6.0,
+   f"output='veil' carries the drop shadow below the sheet ({im_vs[92, 80, :3].mean():.1f} vs {im_bgr[92, 80, :3].mean():.1f})")
+
+
+def _bleed_core(**kw):
+    s_ = new_scene('bleedk', 160, 100, 1, 2)
+    core.color_layer('bg', (0, 0, 160, 100), '#e6e6e6', z=0)
+    core.color_layer('stroke', (30, 40, 100, 24), '#808080', z=2,
+                     effects=[fx.ink_bleed(bleed_radius=5.0, bleed_spread=2.0, bleed_opacity=0.8, wicking=0.0,
+                                           fiber_breakup=0.0, edge_pooling=0.0, ink_blur=0.0, scale=1.0, **kw)])
+    return render_one(s_, 'bleedk')
+
+
+c_def = float(_bleed_core()[52, 80, :3].mean())
+c_zero = float(_bleed_core(core_darken=0.0)[52, 80, :3].mean())
+c_full = float(_bleed_core(core_darken=1.0)[52, 80, :3].mean())
+ok(c_zero > c_def + 1.0 and c_full < c_def - 4.0, f'ink_bleed core_darken is a real parameter ({c_zero:.1f} > {c_def:.1f} > {c_full:.1f})')
+
+
+def _homog(variant=None, bg_hex='#808080', **kw):
+    s_ = _scene_flat('hg', bg_hex)
+    comp.adjustment_layer('h', z=80, effects=[fx.homogenize(**({'variant': variant} if variant else {}), **kw)])
+    return render_one(s_, 'hg')
+
+
+ok('subtle' in tracefx._HOMOGENIZE_VARIANTS, 'homogenize has a subtle variant')
+sub_blk = _homog('subtle', '#000000', grain_intensity=0.0)
+sub_wht = _homog('subtle', '#ffffff', grain_intensity=0.0)
+sub_mid = _homog('subtle', '#808080', grain_intensity=0.0)
+hc_blk = _homog('high_contrast', '#000000', grain_intensity=0.0)
+hc_wht = _homog('high_contrast', '#ffffff', grain_intensity=0.0)
+ok(float(sub_blk[60, 100, 0]) < 8.0 and float(sub_wht[60, 100, 0]) > 247.0 and abs(float(sub_mid[60, 100, 0]) - 128.0) < 6.0,
+   f'homogenize subtle keeps the tonal range (black {sub_blk[60, 100, 0]}, white {sub_wht[60, 100, 0]}, mid {sub_mid[60, 100, 0]})')
+ok(float(hc_blk[60, 100, 0]) > float(sub_blk[60, 100, 0]) + 4.0 and float(hc_wht[60, 100, 0]) < float(sub_wht[60, 100, 0]) - 4.0,
+   f'homogenize high_contrast compresses more than subtle ({hc_blk[60, 100, 0]}/{hc_wht[60, 100, 0]} vs {sub_blk[60, 100, 0]}/{sub_wht[60, 100, 0]})')
+ok(abs(float(sub_mid[2, 2, 0]) - float(sub_mid[60, 100, 0])) < 3.0, 'homogenize subtle has no vignette')
+hv_def = _homog('high_contrast', '#c0c0c0', grain_intensity=0.0, sharpen=0.0)
+hv_red = _homog('high_contrast', '#c0c0c0', grain_intensity=0.0, sharpen=0.0, vignette_color='#ff0000')
+hv_off = _homog('high_contrast', '#c0c0c0', grain_intensity=0.0, sharpen=0.0, vignette=0.0)
+ok(float(hv_def[2, 2, :3].mean()) < float(hv_off[2, 2, :3].mean()) - 4.0, 'homogenize default vignette darkens the corners')
+ok(float(hv_red[2, 2, 0]) > float(hv_red[2, 2, 2]) + 15.0 and abs(float(hv_def[2, 2, 0]) - float(hv_def[2, 2, 2])) < 6.0,
+   f'homogenize vignette_color tints the corners (red {tuple(int(v) for v in hv_red[2, 2, :3])}, default {tuple(int(v) for v in hv_def[2, 2, :3])})')
+hv_wide = _homog('high_contrast', '#c0c0c0', grain_intensity=0.0, sharpen=0.0, vignette_radius=1.6)
+ok(float(hv_wide[2, 2, :3].mean()) > float(hv_def[2, 2, :3].mean()) + 3.0, 'homogenize vignette_radius moves the falloff')
+
+
+def _tl_scene(name, **kw):
+    s_ = new_scene(name, 200, 120, 1, 2)
+    core.color_layer('bg', (0, 0, 200, 120), '#c8d6e5', z=0)
+    red = core.color_layer('sq', (60, 30, 80, 60), '#e85d3f', z=2)
+    tracefx.trace_layer(red, preset='clean_vellum', **kw)
+    return render_one(s_, name)
+
+
+im_t_def = _tl_scene('tl_def')
+im_t_off = _tl_scene('tl_off', tint=False)
+ok(abs(float(im_t_def[60, 100, 0]) - float(im_t_def[60, 100, 2])) < 12.0,
+   f'trace_layer default flattens the layer to one ink colour ({tuple(int(v) for v in im_t_def[60, 100, :3])})')
+ok(float(im_t_off[60, 100, 0]) > float(im_t_off[60, 100, 2]) + 60.0,
+   f'trace_layer tint=False keeps the layer colours ({tuple(int(v) for v in im_t_off[60, 100, :3])})')
+sc_tl = new_scene('tl_blend', 200, 120, 1, 2)
+core.color_layer('bg', (0, 0, 200, 120), '#c8d6e5', z=0)
+lay_dark = tracefx.trace_layer(np.ones((8, 8, 3), np.float32), rect=(0, 0, 200, 120), z=3, name='tl_dark', preset='clean_vellum')
+lay_free = tracefx.trace_layer(np.ones((8, 8, 3), np.float32), rect=(0, 0, 200, 120), z=4, name='tl_free', preset='clean_vellum', tint=False)
+ok(core.norm_blend(bpy.data.objects['tl_dark']['k2d_blend']) == 'multiply' and core.norm_blend(bpy.data.objects['tl_free']['k2d_blend']) == 'normal',
+   'trace_layer creates a multiply layer when tinting, a normal layer with tint=False')
+
+# trace_sheet: a light ink stays visible (normal blend), a dark ink keeps multiply
+sc_li = new_scene('sheet_light_ink', 200, 120, 1, 2)
+core.color_layer('bg', (0, 0, 200, 120), '#1c222b', z=0)
+bar_l = core.color_layer('bar_l', (40, 50, 120, 20), '#ffffff', z=5)
+sh_l = tracefx.trace_sheet('sl', z=20, content=[bar_l], mode='single_color', ink_color='#f5f0e0', preset='clean_vellum', paper_opacity=0.0)
+ok(core.norm_blend(sh_l.ink.obj['k2d_blend']) == 'normal', 'trace_sheet: light single-colour ink is not multiplied away')
+im_li = render_one(sc_li, 'sheet_light_ink')
+ok(float(im_li[60, 100, :3].mean()) > float(im_li[10, 10, :3].mean()) + 100.0,
+   f'trace_sheet light ink shows on a dark backdrop ({im_li[60, 100, :3].mean():.1f} vs {im_li[10, 10, :3].mean():.1f})')
+sc_di = new_scene('sheet_dark_ink', 200, 120, 1, 2)
+core.color_layer('bg', (0, 0, 200, 120), '#e0e0e0', z=0)
+bar_d = core.color_layer('bar_d', (40, 50, 120, 20), '#ffffff', z=5)
+sh_d = tracefx.trace_sheet('sd', z=20, content=[bar_d], mode='single_color', preset='clean_vellum', paper_opacity=0.0)
+ok(core.norm_blend(sh_d.ink.obj['k2d_blend']) == 'multiply', 'trace_sheet: dark single-colour ink keeps the multiply default')
+sh_pb = tracefx.trace_sheet('sp', z=30, bounds=(10, 10, 60, 40), paper_blend='multiply')
+ok(sh_pb.paper.params['paper_blend'] == 'multiply', 'trace_sheet passes paper_blend to the sheet')
+
+# holographic_hud: paper / ink / plane parameters are passed through, not hard-coded
+sc_h = new_scene('hud_pass', 240, 160, 1, 2)
+core.color_layer('backdrop', (0, 0, 240, 160), '#8ec5f5', z=0)
+u_l = core.color_layer('hu', (20, 20, 40, 40), '#ffffff', z=1)
+i_l = core.color_layer('hi', (60, 70, 100, 12), '#ffffff', z=3)
+a_l = core.color_layer('ha', (140, 30, 60, 40), '#ffffff', z=3)
+hud_p = tracefx.holographic_hud('hp', z=20, bounds=(10, 10, 220, 140), under_content=[u_l], ink_content=[i_l], accent_content=[a_l],
+                                paper_color='#e8f2fc', paper_opacity=0.25, absorption=0.05, fiber_scale=20.0,
+                                paper_blend='multiply', ink_opacity=0.5, ink_blend='normal', tint_planes=False,
+                                under_blend='screen', accent_blend='normal', accent_bleed={'bleed_radius': 1.5})
+pp = hud_p.paper.params
+ok(abs(pp['paper_opacity'] - 0.25) < 1e-6 and abs(pp['absorption'] - 0.05) < 1e-6 and abs(pp['fiber_scale'] - 20.0) < 1e-6
+   and pp['paper_blend'] == 'multiply', f'holographic_hud passes paper_color/opacity/absorption/fiber_scale/paper_blend ({pp["paper_opacity"]}, {pp["absorption"]})')
+ok(abs(hud_p.ink.obj.get('k2d_opacity', 1.0) - 0.5) < 1e-6 and core.norm_blend(hud_p.ink.obj['k2d_blend']) == 'normal',
+   'holographic_hud passes ink_opacity / ink_blend')
+ok(core.norm_blend(hud_p.under.obj['k2d_blend']) == 'screen' and core.norm_blend(hud_p.accent.obj['k2d_blend']) == 'normal',
+   'holographic_hud passes plane blend modes')
+ok(all(h.id != 'duotone' for h in fx.of(hud_p.under)) and all(h.id != 'duotone' for h in fx.of(hud_p.accent)),
+   'holographic_hud tint_planes=False skips the one-colour flattening')
+ok(abs(next(h for h in fx.of(hud_p.accent) if h.id == 'ink_bleed').params['bleed_radius'] - 1.5) < 1e-6,
+   'holographic_hud accent_bleed overrides the plane bleed')
+im_hp = render_one(sc_h, 'hud_pass')
+ok(float(im_hp[5, 5, 2]) > float(im_hp[5, 5, 0]) + 20.0, f'holographic_hud on a sky backdrop keeps the blue (outside the sheet {tuple(int(v) for v in im_hp[5, 5, :3])})')
+
+
 # ---------------------------------------------------------------- 9. Render multi-panel visual comparison sheet
 panels = []
 # Panel labels order: bare, single_color, localized edge+bp, 2-sheet stack, backlit_white, line_valley+homogenize

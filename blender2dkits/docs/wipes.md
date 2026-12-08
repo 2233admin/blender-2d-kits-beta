@@ -6,7 +6,7 @@ channels) by a coverage 0..1. So it works on any layer, on a `core.group`, on a 
 of everything below) and on a `comp.precomp` group.
 
 ```python
-from blender2dkits import core, fx, wipes          # importing wipes registers the effects
+from blender2dkits import core, fx, wipes          # `fx.linear_wipe` etc. load wipes by themselves; the import is for gradient_wipe_layer
 L = core.image_layer("hero", path, (0, 0, 1920, 1080), z=2, effects=[fx.linear_wipe(0, angle=90, feather=60)])
 h = fx.of(L)[0]
 h.key("completion", 0, 1, curve="ease-in-out")     # AE Transition Completion, percent
@@ -19,6 +19,11 @@ fx.block_dissolve(50, block_width=24, block_height=24, feather=0, seed=1)
 fx.gradient_wipe(50, softness=20, gradient="radial")
 h = wipes.gradient_wipe_layer(L, grad_layer, 0, softness=10)   # a layer as the gradient
 ```
+
+A wipe changes only the layer's alpha (what is shown of it); it touches no colour. It is a building block: put it on any one layer or group
+(a card, a title, an adjustment layer over several), not only on a full-frame picture; the example above wipes a full-frame image because
+that is the plain transition case. `completion` is the only thing you must key; `feather`, `angle`, `width` and the rest are starting values
+to tune to the shot.
 
 Everything is built from native compositor nodes: **Image Coordinates** (pixel positions), **Math** nodes, **Combine XYZ**,
 **White Noise Texture** (block order), **Blur** (block feather), **Image** + **Scale** (gradient maps), **Separate / Combine Color**.
@@ -178,8 +183,8 @@ Also: a wipe on a group equals the wipe times the group's composite; `iris_wipe`
 
 ## Notes
 
-- Register: `import blender2dkits.wipes` (until the ids are in `fx.BUILTIN_PROVIDERS`, a script that reopens a .blend using a wipe
-  must import it first, like any registered effect). Ids: `linear_wipe`, `radial_wipe`, `venetian_blinds`, `iris_wipe`,
+- Register: the wipe ids are in `fx.BUILTIN_PROVIDERS`, so `fx.linear_wipe(...)` and a reopened .blend load `blender2dkits.wipes` by
+  themselves; `import blender2dkits.wipes` is only needed to call the module's own functions (`gradient_wipe_layer`). Ids: `linear_wipe`, `radial_wipe`, `venetian_blinds`, `iris_wipe`,
   `block_dissolve`, `gradient_wipe`, `gradient_wipe_matte`.
 - The wipes are in frame coordinates (like `fx.vignette`). A moving layer does not carry its wipe along unless you key `center` or give a `box` that follows it.
 - Resolve: put the wipe on the outgoing (upper) clip's layer and key `completion` 0 -> 100 over the transition. Edge Wipe = `linear_wipe`,

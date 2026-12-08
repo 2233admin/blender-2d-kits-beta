@@ -17,6 +17,21 @@ import numpy as np
 from blender2dkits import core, text
 from blender2dkits.tools.run import python_exe
 
+# font aliases (pure python, no font file needed): "Barlow Bold" = "Barlow"; the added Chinese display aliases are not on the banned list
+from blender2dkits import check as _kcheck
+assert text.FONT_ALIASES["Barlow Bold"] == text.FONT_ALIASES["Barlow"] == "Barlow-Bold.ttf"
+_new = ["Noto Sans SC", "OPlus Sans", "OPlus Sans Bold", "OPlus Sans Medium", "OPlus Sans Regular", "DINish Expanded", "Inter", "Inter Bold"]
+assert all(n in text.FONT_ALIASES for n in _new), "new Chinese / display aliases registered"
+_bad = [n for n in _new if not _kcheck.check_font_compliance([text.FONT_ALIASES[n]])["ok"]]
+assert not _bad, f"aliases that hit the banned-font list: {_bad}"
+_found = [n for n in _new if any(os.path.isfile(os.path.join(d, text.FONT_ALIASES[n])) for d in text._font_dirs())]
+print(f"PASS font aliases: Barlow Bold = Barlow; {len(_new)} display aliases registered, none on the banned list; installed here: {_found}")
+if "Noto Sans SC" in _found:
+    assert os.path.basename(text.resolve_font("Noto Sans SC")["path"]) == "NotoSansSC-VF.ttf"
+    print("PASS resolve_font('Noto Sans SC') finds NotoSansSC-VF.ttf")
+else:
+    print("INFO resolve_font('Noto Sans SC') not exercised: the file is not in this machine's font folders")
+
 _MISS = text.missing_requirements(["Barlow", "Times New Roman", "Microsoft YaHei", "IBM Plex Mono"])
 if _MISS:
     print("RESULT: SKIPPED (missing: " + ", ".join(_MISS) + "; fonts are not bundled, see docs/install.md)")

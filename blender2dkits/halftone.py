@@ -178,9 +178,15 @@ def _group(tree, group, **inputs):
     return n
 
 
-def halftone(tree, input_socket=None, *, tone_image, uv=None, size=(1920, 816), under_alpha=None,
+def _scene_size():
+    r = bpy.context.scene.render
+    return int(r.resolution_x), int(r.resolution_y)
+
+
+def halftone(tree, input_socket=None, *, tone_image, uv=None, size=None, under_alpha=None,
              cell=3.84, angle=-30.0, threshold=0.02, ink=0.9, merge=1.52, edge=(-0.14, 0.10),
-             ink_color=(0x6A / 255, 0x67 / 255, 0xB6 / 255, 1), paper_color=(1, 1, 1, 1), filter='gpu'):
+             ink_color=(0x6A / 255, 0x67 / 255, 0xB6 / 255, 1), paper_color=(1, 1, 1, 1), filter='gpu',
+             return_coverage=False, transparent_paper=False):
     """Wire a halftone screen into a shader ``tree``; return the colour output socket.
 
     input_socket : optional colour drawn *over* the screen where ``under_alpha`` is 1 (e.g. a
@@ -188,7 +194,8 @@ def halftone(tree, input_socket=None, *, tone_image, uv=None, size=(1920, 816), 
     tone_image   : bpy Image, grey tone map in picture space (1 = paper), Non-Color, same orientation as
                    ``uv``; it is read at the cell centres only.
     uv           : socket with the picture-plane UV; default is a new Texture Coordinate -> UV.
-    size         : (width, height) px of the picture the UV covers.
+    size         : (width, height) px of the picture the UV covers; None (default) = the current scene's render size
+                   (the default used to be (1920, 816), the size of the shot this was ported from).
     cell px; angle deg; threshold 0..1; ink 0..1; merge (half-cell radius at full ink); edge (lo, hi) half-cell
     units; ink_color / paper_color CSS sRGB RGBA. Numbers or sockets are accepted for all of them.
     filter       : how the tone map is read at the cell centre. 'gpu' (default, 'linear' is an alias; what the original port does):
@@ -196,9 +203,18 @@ def halftone(tree, input_socket=None, *, tone_image, uv=None, size=(1920, 816), 
                    jumps from cell to cell this picks a coarse level at the jumps and the tone is slightly off at cell
                    borders. 'exact': `Graph.tex(..., interp='Exact')`, true bilinear (four nearest fetches and a lerp), no mip.
                    Measured numbers: docs/halftone.md.
+    return_coverage : True = return ``(colour, coverage)``; coverage is the screen's own ink opacity (0..ink), the same value
+                   the dots are mixed with, so it can drive a mask, a Mix factor or an alpha. Without ``input_socket`` it is the
+                   dots only.
+    transparent_paper : True = no paper: the colour is the solid ``ink_color`` (``paper_color`` is ignored) and the function
+                   returns ``(colour, alpha)`` with alpha = the dot coverage, straight (not premultiplied), ready for
+                   ``core.shader_layer`` or a Mix. With ``input_socket`` the picture shows where ``under_alpha`` is 1 and
+                   alpha = ``under_alpha + coverage * (1 - under_alpha)``. ``return_coverage`` is implied.
     """
     if filter not in ('gpu', 'linear', 'exact'):
         raise ValueError("filter must be 'gpu' (alias 'linear') or 'exact'")
+    if size is None:
+        size = _scene_size()
     if uv is None:
         uv = tree.nodes.new("ShaderNodeTexCoord").outputs["UV"]
     grid = _group(tree, ensure_halftone_grid_group(), UV=uv, Width=size[0], Height=size[1],
@@ -217,16 +233,24 @@ def halftone(tree, input_socket=None, *, tone_image, uv=None, size=(1920, 816), 
     tree.links.new(tone_col, sep.inputs[0])
     scr = _group(tree, ensure_halftone_group(), Local=grid.outputs["Local"], Threshold=threshold,
                  **{"Ink Amount": ink, "Dot Merge": merge, "Edge Low": edge[0], "Edge High": edge[1],
-                    "Ink Colour": ink_color, "Paper Colour": paper_color})
+                    "Ink Colour": ink_color, "Paper Colour": ink_color if transparent_paper else paper_color})
     tree.links.new(sep.outputs[0], scr.inputs["Tone"])
     out = scr.outputs["Colour"]
+    cover = scr.outputs["Coverage"]
+    ua = 1.0 if under_alpha is None else under_alpha
     if input_socket is not None:
         mix = tree.nodes.new("ShaderNodeMixRGB")
         if isinstance(under_alpha, bpy.types.NodeSocket):
             tree.links.new(under_alpha, mix.inputs[0])
         else:
-            mix.inputs[0].default_value = 1.0 if under_alpha is None else under_alpha
+            mix.inputs[0].default_value = ua
         tree.links.new(out, mix.inputs[1])
         tree.links.new(input_socket, mix.inputs[2])
         out = mix.outputs[0]
+    if transparent_paper:
+        g = _G(tree)
+        alpha = cover if input_socket is None else g.op("ADD", ua, g.op("MULTIPLY", cover, g.op("SUBTRACT", 1.0, ua)))
+        return out, alpha
+    if return_coverage:
+        return out, cover
     return out

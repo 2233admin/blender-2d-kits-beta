@@ -157,8 +157,9 @@ print("== registry")
 cat = {r["id"]: r for r in fx.catalog()}
 for k in distortfx.IDS:
     check(k in cat and cat[k]["stage"] == "comp", f"{k} registered, comp stage")
-for eid, static in (("turbulent_displace", {"displacement"}), ("corner_pin", set()), ("optics_compensation", {"reverse", "orientation"}),
-                    ("lens_distortion", {"fit"}), ("wave_warp", {"wave_type"}), ("bulge", set())):
+for eid, static in (("turbulent_displace", {"displacement", "edge", "seed"}), ("corner_pin", {"edge"}),
+                    ("optics_compensation", {"reverse", "orientation", "channels", "edge"}),
+                    ("lens_distortion", {"fit"}), ("wave_warp", {"wave_type", "edge"}), ("bulge", {"edge"})):
     rows = cat[eid]["params"]
     check(all(r["keyable"] != (r["name"] in static) for r in rows), f"{eid}: every numeric param keyable, mode switches static {sorted(static)}")
 e = fx.bulge(radius=(30, 20), height=0.5)
@@ -542,6 +543,86 @@ r_sj_s = render1([fx.scan_jitter(10.0, band_height=6.0, density=0.45, chromatic=
 r_sj_e = render1([fx.scan_jitter(10.0, band_height=6.0, density=0.45, chromatic=0.0, seed=7, evolution=90.0)], "sj_evol")
 check(float(np.abs(r_sj - r_sj2).max()) == 0 and float(np.abs(r_sj - r_sj_s).max()) > 1 and float(np.abs(r_sj - r_sj_e).max()) > 1,
       "scan_jitter deterministic for same seed/evolution, changes with seed and evolution")
+
+# ---------------------------------------------------------------- new parameters: edge, seed / roughness / lacunarity, channels
+print("== registry defaults follow the scene frame (not 1920 x 1080)")
+sc_sz = core.new_scene("size_defaults", 1, 1, width=320, height=200, fps=FPS)
+rows_ = {r_["id"]: {p_["name"]: p_["default"] for p_ in r_["params"]} for r_ in fx.catalog()}
+check((rows_["bulge"]["center_x"], rows_["bulge"]["center_y"]) == (160, 100) and (rows_["optics_compensation"]["center_x"], rows_["optics_compensation"]["center_y"]) == (160, 100)
+      and (rows_["corner_pin"]["src_w"], rows_["corner_pin"]["src_h"]) == (320, 200),
+      f"catalog() defaults in a 320 x 200 scene: bulge centre {rows_['bulge']['center_x'], rows_['bulge']['center_y']}, corner_pin source {rows_['corner_pin']['src_w'], rows_['corner_pin']['src_h']}")
+e_ = fx.bulge(height=0.5)
+check((e_.params["center_x"], e_.params["center_y"]) == (160, 100), "fx.bulge() with no centre picks the 320 x 200 frame centre")
+e_ = fx.optics_compensation(fov=60)
+check((e_.params["center_x"], e_.params["center_y"]) == (160, 100), "fx.optics_compensation() with no centre picks the frame centre")
+e_ = fx.corner_pin(upper_left=(10, 5))
+check((e_.params["ur_x"], e_.params["lr_y"], e_.params["src_w"], e_.params["src_h"]) == (320, 200, 320, 200), "fx.corner_pin(): omitted pins and the source rect are the frame")
+sc_sz = core.new_scene("size_defaults2", 1, 1, width=W, height=H, fps=FPS)
+
+print("== edge / seed / roughness / lacunarity / channels")
+check(all(fx.edge_mode(v) == i for i, v in enumerate(("clip", "extend", "repeat"))) and fx.edge_mode(1) == 1, "edge names map to 0 / 1 / 2")
+try:
+    fx.edge_mode("mirror")
+    check(False, "edge='mirror' rejected")
+except ValueError:
+    check(True, "edge='mirror' rejected (Blender's Map UV has clip, extend, repeat only)")
+# corner_pin with the layer shrunk to the middle: pixels outside the pinned quad sample outside the source
+SHR = [(60.0, 45.0), (180.0, 45.0), (60.0, 135.0), (180.0, 135.0)]
+row, col = 90, 10                                      # left of the quad: source x = (10.5 - 60) * 240 / 120 = -99, source y = 91
+r_clip = render1([fx.corner_pin(*SHR)], "edge_cp_clip")
+r_ext = render1([fx.corner_pin(*SHR, edge="extend")], "edge_cp_ext")
+r_rep = render1([fx.corner_pin(*SHR, edge="repeat")], "edge_cp_rep")
+check(r_clip[row, col, 2] < 5, "corner_pin edge='clip' (default): outside the quad is transparent")
+check(abs(r_ext[row, col, 0] - 0.0) <= 1.5 and abs(r_ext[row, col, 1] - 90.5) <= 1.5 and abs(r_ext[row, col, 2] - 100) <= 1.0,
+      f"corner_pin edge='extend': outside the quad repeats the source's edge pixel: {r_ext[row, col].round(1)} (expect R 0, G 90.5, B 100 = covered)")
+check(abs(r_rep[row, col, 0] - ((-99 % W) - 0.5)) <= 1.5 and abs(r_rep[row, col, 2] - 100) <= 1.0,
+      f"corner_pin edge='repeat': outside the quad tiles the source: R {r_rep[row, col, 0]:.1f} (expect {(-99 % W) - 0.5})")
+check(float(np.abs(r_clip[50:130, 70:170] - r_ext[50:130, 70:170]).max()) <= 1.0, "corner_pin: edge only changes pixels outside the source")
+# wave_warp / bulge / optics_compensation / turbulent_displace: count the transparent holes along the frame border
+def holes(r):
+    return int((r[..., 2] < 50).sum())
+
+
+for nm, mk in (("bulge", lambda e: fx.bulge((10, 90), 60, -1.0, edge=e)),
+               ("wave_warp", lambda e: fx.wave_warp("sine", 14, 50, 0, 0, 0, edge=e)),
+               ("optics_compensation", lambda e: fx.optics_compensation(120, 1, edge=e)),
+               ("turbulent_displace", lambda e: fx.turbulent_displace(14.0, 40.0, edge=e))):
+    h = {e: holes(render1([mk(e)], f"edge_{nm}_{e}")) for e in ("clip", "extend", "repeat")}
+    check(h["clip"] > 20 and h["extend"] == 0 and h["repeat"] == 0, f"{nm}: edge holes clip / extend / repeat = {h['clip']} / {h['extend']} / {h['repeat']} (expect >20 / 0 / 0)")
+dm = fx.displace(map=np.zeros((4, 4, 2), np.float32), scale_x=3)
+check(dm.params["edge"] == 0 and fx.displace(map=np.zeros((4, 4, 2), np.float32), scale_x=3, edge="extend").params["edge"] == 1,
+      "fx.displace edge default 'clip' = 0; 'extend' = 1")
+# turbulent_displace: seed
+ta = render1([fx.turbulent_displace(12.0, 40.0, seed=0)], "td_seed0")
+tb = render1([fx.turbulent_displace(12.0, 40.0, seed=3)], "td_seed3")
+tb2 = render1([fx.turbulent_displace(12.0, 40.0, seed=3)], "td_seed3b")
+tdef = render1([fx.turbulent_displace(12.0, 40.0)], "td_seed_default")
+check(float(np.abs(ta - tdef).max()) == 0, "turbulent_displace seed=0 is the default field (frame identical to no seed)")
+check(float(np.abs(tb - tb2).max()) == 0 and float(np.abs(ta - tb).max()) > 1.0, "turbulent_displace seed: same seed = same frame, another seed = another field")
+# roughness / lacunarity only act with complexity > 1
+c1a = render1([fx.turbulent_displace(12.0, 40.0, complexity=1.0, roughness=0.5)], "td_r_c1a")
+c1b = render1([fx.turbulent_displace(12.0, 40.0, complexity=1.0, roughness=0.9, lacunarity=4.0)], "td_r_c1b")
+check(float(np.abs(c1a - c1b).max()) == 0, "turbulent_displace roughness / lacunarity do nothing at complexity 1")
+c4a = render1([fx.turbulent_displace(12.0, 40.0, complexity=4.0)], "td_r_c4a")
+c4b = render1([fx.turbulent_displace(12.0, 40.0, complexity=4.0, roughness=0.9)], "td_r_c4b")
+c4c = render1([fx.turbulent_displace(12.0, 40.0, complexity=4.0, lacunarity=3.5)], "td_r_c4c")
+check(float(np.abs(c4a - c4b).max()) > 0.5 and float(np.abs(c4a - c4c).max()) > 0.5,
+      "turbulent_displace roughness and lacunarity change the field at complexity 4")
+check(float(np.abs(c4a - render1([fx.turbulent_displace(12.0, 40.0, complexity=4.0, roughness=0.5, lacunarity=2.0)], "td_r_c4d")).max()) == 0,
+      "turbulent_displace roughness 0.5 / lacunarity 2 = the defaults (frame identical)")
+# channels: optics_compensation chromatic and scan_jitter
+base_c = render1([fx.optics_compensation(80, 0, (120, 90), 0, 3.0)], "opt_ch_rb")
+for pair, fixed in (("rg", 2), ("gb", 0), ("br", 1)):
+    rr = render1([fx.optics_compensation(80, 0, (120, 90), 0, 3.0, channels=pair)], f"opt_ch_{pair}")
+    check(float(np.abs(rr[..., fixed] - render1([fx.optics_compensation(80, 0, (120, 90), 0, 0.0)], "opt_ch_none")[..., fixed]).max()) <= 1.0
+          and float(np.abs(rr - base_c).max()) > 1.0,
+          f"optics_compensation channels='{pair}': channel {'RGB'[fixed]} stays on the undistorted lens, the other two fringe")
+r_sj_b = render1([fx.scan_jitter(10.0, band_height=6.0, density=0.45, chromatic=4.0, seed=7)], "sj_ch_rb", src="tex.png")
+r_sj_c = render1([fx.scan_jitter(10.0, band_height=6.0, density=0.45, chromatic=4.0, seed=7, channels="rg")], "sj_ch_rg", src="tex.png")
+r_sj_n = render1([fx.scan_jitter(10.0, band_height=6.0, density=0.45, chromatic=0.0, seed=7)], "sj_ch_none", src="tex.png")
+check(float(np.abs(r_sj_b[..., 1] - r_sj_n[..., 1]).max()) <= 1.0 and float(np.abs(r_sj_c[..., 2] - r_sj_n[..., 2]).max()) <= 1.0
+      and float(np.abs(r_sj_b - r_sj_c).max()) > 1.0,
+      "scan_jitter channels: 'rb' keeps green on the main shift, 'rg' keeps blue; the two differ")
 
 # ---------------------------------------------------------------- save + reopen
 print("== save / reopen")

@@ -285,6 +285,15 @@ check(ring[..., 0].mean() > 2 * ring[..., 1].mean() > 0 and ring[..., 1].mean() 
       f"glow on the dark side is red-orange (R {ring[..., 0].mean() * CV:.1f} > G {ring[..., 1].mean() * CV:.1f} > B {ring[..., 2].mean() * CV:.1f})")
 check(float(np.abs(ha[40:120, 150:230] - HC[40:120, 150:230]).max()) * CV <= 1.0, "no halation around the below-threshold grey square")
 
+ho = render("hal_only", [fx.halation(0.7, 10, 0.8, softness=0.1, output="halation_only")], png=HPNG)
+cmp("halation output='halation_only' = the glow alone (tint * gaussian * strength, premultiplied)", ho * CV, G * CV, 2.0, "halation")
+check(float(ho[60:100, 40:80].max()) * CV < 0.75 * 255 and float(ha[60:100, 40:80].min()) * CV > 0.99 * 255,
+      f"halation_only drops the picture: inside the white square {float(ho[60:100, 40:80].max()) * CV:.0f} vs {float(ha[60:100, 40:80].min()) * CV:.0f} composited")
+cmp("screen(original, halation_only) = composite", (HC + ho - HC * ho) * CV, ha * CV, 2.0, "halation")
+hc = render("hal_col", [fx.halation(0.7, 10, 0.8, softness=0.1, color="#3a7bd5", output="halation_only")], png=HPNG)
+ringc = hc[50:110, 82:100]
+check(ringc[..., 2].mean() > 1.5 * ringc[..., 0].mean() > 0, f"halation color #3a7bd5 gives a blue glow (R {ringc[..., 0].mean() * CV:.1f}, B {ringc[..., 2].mean() * CV:.1f})")
+
 # ================================================================================ keyed parameter
 print("== keyed parameter")
 kf = render("key", [fx.lumetri(exposure=0.0)], frames=(1, 2, 3), keys=[(0, "exposure", 0.0, 1, "linear"), (0, "exposure", 2.0, 3, None)])

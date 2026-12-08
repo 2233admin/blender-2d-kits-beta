@@ -26,6 +26,10 @@ E.key_color(socket, 'default_value', (0, 40), [0, 10, 30], ['#ff0000', 'rgba(0,1
 | `interpolate_colors(frame, input_range, colors, easing=None, posterize=None)` | **在 sRGB 8 位 RGBA 空间逐通道线性插值**（不是感知空间），两端都 clamp。返回 `(r, g, b, a)`：r g b 取整成 0..255 的整数，a 保留 3 位小数，就是 Remotion 输出字符串 `rgba(r, g, b, a)` 里的数；`rgba_string(...)` 转成字符串。颜色写法：hex（3/4/6/8 位）、`rgb()`、`rgba()`、`hsl()`、`hsla()`、颜色名、`oklch / oklab / lab / lch / hwb` |
 | `parse_color(color)` | Remotion 的 `normalizeColor`，返回 8 位 `(r, g, b, a)` |
 
+## 和 `curves.value` 怎么分工
+本模块是 Remotion 的移植，逐帧对拍 Remotion，适合要「和 Remotion 渲染一模一样」的场合。要按名字取一条动效曲线的值（`ease-out-expo`、`cinema`、`pop`、Blender 原生 `back-out`……），
+给 numpy 手法或 3D 脚本用：`curves.value(name, t)` / `curves.remap(frame, f0, f1, name)`，纯 Python 不依赖 bpy，名字和 `anim.ease(curve=)` 完全一致，见 `docs/curves.md`。
+
 ## 写入函数（烘成逐帧 CONSTANT 关键帧）
 每帧一个 CONSTANT 关键帧，每一帧都精确等于 Remotion 渲染出的值。`target, prop` 和 `core.key_table` 一样：节点插口（`prop='default_value'`）、`'opacity'`、`'position'`、`'blur'`、遮罩 / 圆环 / 线条的输入名、任意 RNA 属性（`'location'`、`'scale'`、`'color'`，值可以是元组）。
 `origin`：Blender 帧号减去它得到 Remotion 的帧号（默认 0，场景从 0 开始时两边帧号一致；`<Sequence from={F}>` 写 `origin=F`）。

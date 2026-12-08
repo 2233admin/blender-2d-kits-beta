@@ -23,6 +23,40 @@ class LayerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 layer3d.camera_dolly_zoom(frames, distances, target=[0, 0, 0])
 
+    def test_dolly_zoom_curve(self):
+        cam = layer3d.camera_dolly_zoom([2, 8], [80, 160], target=[20, 30, 5], lens=24, curve='cinema')
+        self.assertEqual(cam['curve'], 'cinema')
+        self.assertEqual(json.loads(json.dumps(cam))['curve'], 'cinema')
+        self.assertNotIn('curve', layer3d.camera_dolly_zoom([2, 8], [80, 160], target=[0, 0, 0]))
+        with self.assertRaises(ValueError):
+            layer3d.camera_dolly_zoom([2, 8], [80, 160], target=[0, 0, 0], curve='no-such-curve')
+        three = layer3d.camera_dolly_zoom([1, 5, 9], [80, 90, 160], target=[0, 0, 0], curve=['cinema', 'ease-in-cubic'])
+        self.assertEqual(three['curve'], ['cinema', 'ease-in-cubic'])
+        with self.assertRaises(ValueError):
+            layer3d.camera_dolly_zoom([1, 5, 9], [80, 90, 160], target=[0, 0, 0], curve=['cinema'])
+        # the segment helper: one spec repeats, a 4-number list and a native pair are single specs
+        self.assertEqual(layer3d._curves_for([.58, 0, .14, 1], 3), [[.58, 0, .14, 1]] * 3)
+        self.assertEqual(layer3d._curves_for(['elastic-out', {'period': 6}], 2), [['elastic-out', {'period': 6}]] * 2)
+        self.assertEqual(layer3d._field_curve({'position': 'cinema'}, 'lens'), None)
+        self.assertEqual(layer3d._field_curve({'name': 'back-out', 'back': 2}, 'lens'), {'name': 'back-out', 'back': 2})
+
+    def test_camera_zoom(self):
+        from blender2dkits import curves
+        cam = layer3d.camera_zoom([1, 61], [24, 50], position=[0, 0, 100], target=[0, 0, 0])
+        self.assertEqual(len(cam['lens']), 61)
+        self.assertAlmostEqual(cam['lens'][1], 24)
+        self.assertAlmostEqual(cam['lens'][61], 50)
+        self.assertNotIn('curve', cam)
+        for f, lens in cam['lens'].items():
+            want = 1 / 24 + (1 / 50 - 1 / 24) * curves.value('cinema', (f - 1) / 60)
+            self.assertAlmostEqual(1 / lens, want, places=12)
+        plain = layer3d.camera_zoom([1, 61], [24, 50], position={1: [0, 0, 100], 61: [0, 0, 60]}, target=[0, 0, 0],
+                                    optical=False)
+        self.assertEqual(plain['curve'], {'lens': 'cinema', 'position': 'cinema'})
+        self.assertEqual(plain['lens'], {1: 24, 61: 50})
+        with self.assertRaises(ValueError):
+            layer3d.camera_zoom([1], [24], position=[0, 0, 1], target=[0, 0, 0])
+
     def test_readback_hash(self):
         values = {'params': {'density': {20: .02, 1: .13}}, 'size': (64, 32)}
         self.assertEqual(layer3d._digest(values), layer3d._digest(json.loads(json.dumps(values))))

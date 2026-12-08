@@ -24,7 +24,7 @@ LAB = Path(os.environ.get("BL_LAB_ROOT", Path(__file__).resolve().parents[3]))
 sys.path.insert(0, str(LAB))
 import bpy
 import numpy as np
-from blender2dkits import core, glsl, mask, readback
+from blender2dkits import core, fx, glsl, mask, readback
 from blender2dkits.tools.run import python_exe
 
 HERE = Path(__file__).resolve().parent
@@ -303,6 +303,47 @@ sc = scene(1, 1)
 glsl.glsl_layer("raw", RAW, (0, 0, W, H), frames=1, kind="raw")
 px = render(sc, [1], "t9b")[1]
 check(np.abs(px[..., 0] - U * 255).max() <= 1.0 and np.abs(px[..., 2] - V * 255).max() <= 1.0, "9 raw kind (fragColor / vUv) as written")
+
+# ------------------------------------------------------------------ 9b bit_depth: 8 (default) or 16 bits per channel in the cached PNGs
+DARK = """
+uniform vec2 resolution;
+varying vec2 vUv;
+void main() { gl_FragColor = vec4(vUv.x * 0.0625, 0.0, 0.0, 1.0); }
+"""
+dconv = glsl.convert(DARK)
+f8 = glsl.render_frame(dconv, W, H, {"resolution": (W, H)})
+f16 = glsl.render_frame(dconv, W, H, {"resolution": (W, H)}, bit_depth=16)
+check(f8.dtype == np.uint8 and f16.dtype == np.uint16, f"9b render_frame returns uint8 / uint16: {f8.dtype} / {f16.dtype}")
+want16 = U * 0.0625 * 65535
+check(np.abs(f16[..., 0].astype(float) - want16).max() <= 1.5 and np.abs(f8[..., 0].astype(float) - U * 0.0625 * 255).max() <= 0.6,
+      f"9b 16-bit values match the formula within 1.5 / 65535 (max err {np.abs(f16[..., 0].astype(float) - want16).max():.2f}); 8-bit within 0.6 / 255")
+check(len(np.unique(f16[0, :, 0])) > 250 and len(np.unique(f8[0, :, 0])) <= 17,
+      f"9b a slow dark ramp: {len(np.unique(f8[0, :, 0]))} distinct levels in 8 bits, {len(np.unique(f16[0, :, 0]))} in 16 bits")
+try:
+    glsl.render_frame(dconv, W, H, {"resolution": (W, H)}, bit_depth=12)
+    check(False, "9b bit_depth=12 rejected")
+except ValueError:
+    check(True, "9b bit_depth=12 rejected")
+try:
+    glsl.glsl_layer("bad12", DARK, (0, 0, W, H), frames=1, bit_depth=12)
+    check(False, "9b glsl_layer bit_depth=12 rejected")
+except ValueError:
+    check(True, "9b glsl_layer bit_depth=12 rejected")
+rows_ = {}
+for bd in (8, 16):
+    sc = scene(1, 1)
+    glsl.glsl_layer(f"dark{bd}", DARK, (0, 0, W, H), frames=1, bit_depth=bd, effects=[fx.levels(0.0, 0.0625)])
+    rows_[bd] = render(sc, [1], f"t9b_{bd}")[1]
+u8, u16 = len(np.unique(rows_[8][H // 2, :, 0])), len(np.unique(rows_[16][H // 2, :, 0]))
+check(u8 <= 20 and u16 >= 120, f"9b the same shader stretched 16x by fx.levels: {u8} distinct levels (bit_depth=8, banded) vs {u16} (bit_depth=16)")
+import glob
+import struct as _st
+depths = {}
+for f in glob.glob(str(OUT / "cache" / "**" / "*.png"), recursive=True):
+    with open(f, "rb") as fh:
+        head = fh.read(26)
+    depths[head[24]] = depths.get(head[24], 0) + 1
+check(8 in depths and 16 in depths, f"9b cache holds both 8-bit and 16-bit PNGs (bit depth: count {depths})")
 
 # ------------------------------------------------------------------ 10 save + reopen + readback
 sc = scene(1, 5, name="reo")

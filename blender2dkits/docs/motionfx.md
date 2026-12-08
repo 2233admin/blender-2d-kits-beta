@@ -93,7 +93,7 @@ the same static value.
   90 px spread over 20 deg (plus their own size) centred on the dot, so their arcs grow 1 : 1.9 : 2.7 (2 : 3 minus the dot size). A
   zoom streak lies on the line to the centre (axis error < 0.5 deg) and spans `r / sqrt(S) .. r * sqrt(S)` within 1.5 px.
 
-## Layer motion blur: `motion_blur(target=None, shutter_angle=180, shutter_phase=None, samples=16, steps=1)`
+## Layer motion blur: `motion_blur(target=None, shutter_angle=180, shutter_phase=None, samples=16, steps=1, scene=None)`
 
 Eevee's own motion blur. The kit renders each non-plain layer in its own view layer, and Eevee honours
 `ViewLayer.use_motion_blur`, so the blur can be switched per layer (measured). Blending happens after the blur, as in AE.
@@ -116,7 +116,7 @@ Eevee's own motion blur. The kit renders each non-plain layer in its own view la
   keyed material values (masks, ring / line / gradient keys, opacity) are blurred too, as `steps` overlaid sub-frame copies.
   **Not blurred:** keyed compositor parameters (effect parameters such as `directional_blur.length`, keyed blur sigma): the
   compositor runs once per frame on the finished pass.
-- `clear_motion_blur(target=None)`: without a target, switches it off everywhere (switches removed, scene flag off, view layers
+- `clear_motion_blur(target=None, scene=None)`: without a target, switches it off everywhere (switches removed, scene flag off, view layers
   back on, samples / steps back to their values before `motion_blur`). With a layer: removes its switch (later effects keep their
   keys: their properties move down one index); when no switch is left and the whole frame was not on, the scene flag goes off.
 - `motion_blur_info(scene=None)`: `{'on', 'mode', 'shutter_angle', 'position', 'shutter_phase', 'samples', 'steps', 'layers'}`,
@@ -131,7 +131,7 @@ Eevee's own motion blur. The kit renders each non-plain layer in its own view la
 - Other routes, not used: the compositor Vector Blur node (CompositorNodeVecBlur) needs a vector pass per view layer and blurs the
   finished pass by its motion vectors, which Eevee's own blur already does better; sub-frame averaging in numpy (`bake`) is not native.
 
-## Posterize time: `posterize_time(target, fps, offset=None, prop=None)`
+## Posterize time: `posterize_time(target, fps, offset=None, prop=None, scene=None)`
 
 AE Posterize Time / `posterizeTime(fps)`: the layer's animation updates `fps` times a second while the comp keeps its frame rate.
 Every keyed F-curve of the layer gets an F-curve **Stepped Interpolation** modifier (named `k2d_posterize_time`):

@@ -1,6 +1,6 @@
 # Blender 2D Kits (Internal Beta) + OneShot Cut-In Studio
 
-本仓库为整合全部已合并特性（原开发仓 PR #1–#23）与 **小白 OneShot Cut-In 工作区** 的独立内测快照。
+本仓库为整合全部已合并特性（原开发仓 PR #1–#24）与 **小白 OneShot Cut-In 工作区** 的独立内测快照。
 
 ## 目录结构
 

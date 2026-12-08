@@ -37,7 +37,7 @@ __all__ = ['emitter_layer', 'ensure_particles_group', 'bake', 'is_baked', 'evalu
            'get_input', 'inputs', 'params_of', 'INPUTS', 'EMITTERS', 'SHAPES', 'GROUP', 'MODIFIER']
 
 GROUP = 'blender2dkits.particles'
-GROUP_VERSION = 2
+GROUP_VERSION = 3
 MODIFIER = 'Particles'
 S = core.S
 EMITTERS = ('point', 'line', 'rect', 'circle', 'ring', 'path')
@@ -91,6 +91,9 @@ INPUTS = [
     ('Flip', 'NodeSocketFloat', 0.0, None, None, 'degrees / frame of a tumble (height x |cos|), confetti'),
     ('Flip Jitter', 'NodeSocketFloat', 0.0, 0.0, None, 'degrees / frame, uniform +-'),
     ('FPS', 'NodeSocketFloat', 30.0, 1.0, None, 'scene fps (Delta Time is in seconds); set by emitter_layer'),
+    ('Softness', 'NodeSocketFloat', 0.0, 0.0, 1.0, 'circle shape: soft edge, the fraction of the radius the edge fades over (0 = a hard 1 px rim)'),
+    ('Color Stops', 'NodeSocketBool', False, None, None, 'Color Over Life through ALL Color Count colours (2..4, equally spaced) instead of 1 -> 2'),
+    ('Tint Mode', 'NodeSocketInt', 0, 0, 3, 'how Tint applies the colour to a sprite: 0 multiply, 1 screen, 2 add, 3 flat colour (sprite alpha only)'),
 ]
 MENUS = {'Emitter': ['Point', 'Line', 'Rect', 'Circle', 'Ring', 'Path'],
          'Shape': ['Circle', 'Square', 'Streak', 'Sprite']}
@@ -368,7 +371,18 @@ def _build(ng):
     b.link(t, mixn.inputs[0])
     b.link(I['Color 1'], mixn.inputs[6])
     b.link(I['Color 2'], mixn.inputs[7])
-    col = b.sw('RGBA', I['Color Over Life'], col, mixn.outputs[2])
+    stop = b.sw('RGBA', I['Color Over Life'], col, mixn.outputs[2])
+    # Color Stops: Color 1 -> 2 -> 3 -> 4 over the life, `Color Count` colours equally spaced (chained mixes, the clamps keep later stops out until reached)
+    pos = b.m('MULTIPLY', t, b.m('MAXIMUM', b.m('SUBTRACT', I['Color Count'], 1.0), 0.0))
+    stops = I['Color 1']
+    for k, nm in enumerate(('Color 2', 'Color 3', 'Color 4')):
+        mk = b.n('ShaderNodeMix', data_type='RGBA')
+        b.link(b.m('SUBTRACT', pos, float(k), clamp=True), mk.inputs[0])
+        b.link(stops, mk.inputs[6])
+        b.link(I[nm], mk.inputs[7])
+        stops = mk.outputs[2]
+    col = b.sw('RGBA', b.bor(I['Color Over Life'], I['Color Stops']), col,
+               b.sw('RGBA', I['Color Stops'], stop, stops))
     vx, vy, _ = b.sep(vel)
     vel_ang = b.m('DEGREES', b.m('ARCTAN2', vy, vx))
     rot = b.m('MULTIPLY_ADD', b.jit(pid, seed, 'spin', I['Spin'], I['Spin Jitter']), age,
@@ -391,7 +405,8 @@ def _build(ng):
     e = b.m('MULTIPLY', b.m('ADD', b.m('ABSOLUTE', b.m('COSINE', rr)), b.m('ABSOLUTE', b.m('SINE', rr))), 0.5)
     G = b.store(G, 'k2d_px', centre_px, 'FLOAT_VECTOR')
     for name, val in (('k2d_id', pid), ('k2d_w', w), ('k2d_h', h), ('k2d_e', e), ('k2d_alpha', alpha), ('k2d_rot', rot), ('k2d_t', t),
-                      ('k2d_shape', shape), ('k2d_tint', b.sw('FLOAT', I['Tint'], 0.0, 1.0))):
+                      ('k2d_shape', shape), ('k2d_tint', b.sw('FLOAT', I['Tint'], 0.0, 1.0)), ('k2d_tint_mode', b.m('MAXIMUM', I['Tint Mode'], 0.0)),
+                      ('k2d_soft', I['Softness'])):
         G = b.store(G, name, val)
     G = b.store(G, 'k2d_color', col, 'FLOAT_COLOR')
     cx, cy, _ = b.sep(centre_px)
@@ -432,7 +447,12 @@ def _material(name, sprite=None, effects=None, clip=None):
         return g.op('DIVIDE', g.op('MAXIMUM', g.op('SUBTRACT', hi, lo), 0.0), g.op('MULTIPLY', e, 2.0))
     box = g.op('MULTIPLY', ov(lx, g.op('MULTIPLY', w, 0.5)), ov(ly, g.op('MULTIPLY', h, 0.5)))
     d = g.op('SQRT', g.op('ADD', g.op('MULTIPLY', lx, lx), g.op('MULTIPLY', ly, ly)))
-    disc = g.op('MINIMUM', g.op('MAXIMUM', g.op('SUBTRACT', g.op('ADD', g.op('MULTIPLY', w, 0.5), 0.5), d), 0.0), 1.0)
+    soft = attr('k2d_soft')
+    # hard rim: clamp(r + 0.5 - d); soft: the same ramp stretched over soft * r extra px, smoothstepped
+    ramp = g.op('MINIMUM', g.op('MAXIMUM', g.op('DIVIDE', g.op('SUBTRACT', g.op('ADD', g.op('MULTIPLY', w, 0.5), 0.5), d),
+                                                    g.op('ADD', 1.0, g.op('MULTIPLY', soft, g.op('MULTIPLY', w, 0.5)))), 0.0), 1.0)
+    smooth = g.op('MULTIPLY', g.op('MULTIPLY', ramp, ramp), g.op('SUBTRACT', 3.0, g.op('MULTIPLY', ramp, 2.0)))
+    disc = g.op('ADD', ramp, g.op('MULTIPLY', g.op('SUBTRACT', smooth, ramp), g.op('GREATER_THAN', soft, 1e-6)))
     shape = attr('k2d_shape')
     is_circle = g.op('LESS_THAN', shape, 0.5)
     cov = g.op('ADD', g.op('MULTIPLY', is_circle, disc), g.op('MULTIPLY', g.op('SUBTRACT', 1.0, is_circle), box))
@@ -443,7 +463,12 @@ def _material(name, sprite=None, effects=None, clip=None):
         v = g.op('SUBTRACT', 0.5, g.op('DIVIDE', ly, h))
         sc, sa = g.tex(sprite, uv=g._xyz(u, v), extend='CLIP', interp='Linear')
         is_sprite = g.op('GREATER_THAN', shape, 2.5)
-        tinted = g.mix(sc, g.vec('MULTIPLY', sc, col), attr('k2d_tint'))
+        mode = attr('k2d_tint_mode')
+        painted = g.mix(sc, col, 1.0, 'MULTIPLY')
+        painted = g.mix(painted, g.mix(sc, col, 1.0, 'SCREEN'), g.op('COMPARE', mode, 1.0))
+        painted = g.mix(painted, g.mix(sc, col, 1.0, 'ADD'), g.op('COMPARE', mode, 2.0))
+        painted = g.mix(painted, col, g.op('COMPARE', mode, 3.0))
+        tinted = g.mix(sc, painted, attr('k2d_tint'))
         col = g.mix(col, tinted, is_sprite)
         cov = g.op('ADD', g.op('MULTIPLY', is_sprite, sa), g.op('MULTIPLY', g.op('SUBTRACT', 1.0, is_sprite), cov))
     a = g.op('MULTIPLY', cov, alpha)
@@ -692,7 +717,8 @@ def emitter_layer(name, rect=None, frames=None, rate=None, count=None, seed=0, e
                   life=30.0, life_jitter=0.0, size=4.0, size_jitter=0.0, alpha=1.0, fade_in=0.0, fade_out=0.0,
                   color='#ffffff', color_life=False, shape='circle', stretch=1.0, sprite=None, tint=False,
                   rotation=0.0, rotation_jitter=0.0, spin=0.0, spin_jitter=0.0, align=False, flip=0.0, flip_jitter=0.0,
-                  z=1, opacity=1.0, blend='normal', effects=None, collection=None, scene=None, bake_now=True):
+                  z=1, opacity=1.0, blend='normal', effects=None, collection=None, scene=None, bake_now=True,
+                  softness=0.0, tint_mode=None):
     """A particle emitter layer: a Geometry Nodes Simulation Zone, every parameter a modifier input.
 
     rect    : (x, y, w, h) frame px clip box (nothing drawn outside), or None (the whole frame).
@@ -706,7 +732,12 @@ def emitter_layer(name, rect=None, frames=None, rate=None, count=None, seed=0, e
     spread : degrees (full cone). gravity : px / frame^2, a number (down) or (gx, gy). drag : speed fraction lost per frame.
     life, life_jitter : frames. size : px, or (start, end) over the life; size_jitter : relative.
     alpha, fade_in, fade_out : particle opacity; linear fades over these life fractions.
-    color   : CSS colour or a list of up to 4 (one picked per particle); color_life=True: colour 1 -> colour 2 over life.
+    color   : CSS colour or a list of up to 4 (one picked per particle); color_life=True: colour 1 -> colour 2 over life;
+              color_life='stops': through all the colours given (2..4, equally spaced) over the life.
+    softness: 0..1, circle particles only: the edge fades over this fraction of the radius (0 = the default hard 1 px rim, 1 = a soft
+              blob from the centre out). Squares, streaks and sprites keep their edges.
+    tint_mode: how a sprite takes the colour ('multiply' | 'screen' | 'add' | 'flat'); giving it implies tint=True. Default None =
+              the old behaviour (tint=True multiplies). 'flat' paints the whole sprite shape in the colour (a silhouette / mask sprite).
     shape   : 'circle' | 'square' | 'streak' (box along the velocity, length size + speed x stretch) | 'sprite' (implied by
               sprite=path; drawn `size` px wide; tint=True multiplies it by the colour).
     rotation, rotation_jitter : degrees clockwise; spin, spin_jitter : deg / frame; align adds the velocity angle;
@@ -753,6 +784,18 @@ def emitter_layer(name, rect=None, frames=None, rate=None, count=None, seed=0, e
     if shape == 'sprite' and sprite is None:
         raise ValueError("particles: shape='sprite' needs sprite=path")
     colors = _color_list(color)
+    stops = isinstance(color_life, str) and color_life.lower() in ('stops', 'gradient')
+    if isinstance(color_life, str) and not stops:
+        raise ValueError("particles: color_life is True / False or 'stops'")
+    if stops and len(colors) < 2:
+        raise ValueError("particles: color_life='stops' needs 2 to 4 colours in color=")
+    if not 0.0 <= float(softness) <= 1.0:
+        raise ValueError('particles: softness is 0..1')
+    tint_codes = {'multiply': 0, 'screen': 1, 'add': 2, 'flat': 3}
+    if tint_mode is not None:
+        if str(tint_mode).lower() not in tint_codes:
+            raise ValueError(f'particles: tint_mode must be one of {list(tint_codes)}')
+        tint = True
     s0, s1 = (float(size), float(size)) if isinstance(size, (int, float)) else (float(size[0]), float(size[1]))
     gx, gy = (0.0, float(gravity)) if isinstance(gravity, (int, float)) else (float(gravity[0]), float(gravity[1]))
 
@@ -783,10 +826,11 @@ def emitter_layer(name, rect=None, frames=None, rate=None, count=None, seed=0, e
         'Radial': direction == 'radial', 'Gravity': (gx, gy), 'Drag': float(drag), 'Life': float(life),
         'Life Jitter': float(life_jitter), 'Size Start': s0, 'Size End': s1, 'Size Jitter': float(size_jitter),
         'Alpha': float(alpha), 'Fade In': float(fade_in), 'Fade Out': float(fade_out),
-        'Color Count': len(colors), 'Color Over Life': bool(color_life), 'Shape': shape, 'Stretch': float(stretch),
+        'Color Count': len(colors), 'Color Over Life': bool(color_life) and not stops, 'Color Stops': stops, 'Shape': shape, 'Stretch': float(stretch),
         'Sprite Aspect': aspect, 'Tint': bool(tint), 'Rotation': float(rotation), 'Rotation Jitter': float(rotation_jitter),
         'Spin': float(spin), 'Spin Jitter': float(spin_jitter), 'Align': bool(align), 'Flip': float(flip),
         'Flip Jitter': float(flip_jitter), 'FPS': sc.render.fps / (sc.render.fps_base or 1.0),
+        'Softness': float(softness), 'Tint Mode': tint_codes[str(tint_mode).lower()] if tint_mode is not None else 0,
     }
     for i in range(4):
         vals[f'Color {i + 1}'] = colors[min(i, len(colors) - 1)]
@@ -801,7 +845,8 @@ def emitter_layer(name, rect=None, frames=None, rate=None, count=None, seed=0, e
            'life': life, 'life_jitter': life_jitter, 'size': [s0, s1], 'size_jitter': size_jitter, 'alpha': alpha,
            'fade_in': fade_in, 'fade_out': fade_out,
            'color': [c if isinstance(c, str) else list(c) for c in ([color] if isinstance(color, str) else color)],
-           'color_life': bool(color_life), 'shape': shape, 'stretch': stretch,
+           'color_life': 'stops' if stops else bool(color_life), 'shape': shape, 'stretch': stretch,
+           'softness': float(softness), 'tint_mode': tint_mode,
            'sprite': str(Path(sprite).resolve()) if sprite else None, 'tint': bool(tint), 'rotation': rotation,
            'rotation_jitter': rotation_jitter, 'spin': spin, 'spin_jitter': spin_jitter, 'align': bool(align),
            'flip': flip, 'flip_jitter': flip_jitter, 'opacity': opacity, 'modifier': MODIFIER, 'group': GROUP,

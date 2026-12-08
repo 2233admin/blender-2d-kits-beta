@@ -22,9 +22,11 @@ is two groups joined by one texture lookup (done by `halftone()`):
 ## API
 
 ```python
-halftone(tree, input_socket=None, *, tone_image, uv=None, size=(1920, 816), under_alpha=None,
+halftone(tree, input_socket=None, *, tone_image, uv=None, size=None, under_alpha=None,
          cell=3.84, angle=-30.0, threshold=0.02, ink=0.9, merge=1.52, edge=(-0.14, 0.10),
-         ink_color=(0x6A/255, 0x67/255, 0xB6/255, 1), paper_color=(1, 1, 1, 1), filter='gpu') -> output_socket
+         ink_color=(0x6A/255, 0x67/255, 0xB6/255, 1), paper_color=(1, 1, 1, 1), filter='gpu',
+         return_coverage=False, transparent_paper=False) -> output_socket
+         # return_coverage=True -> (colour, coverage); transparent_paper=True -> (colour, alpha)
 ```
 
 | Parameter | Unit / range | Meaning |
@@ -32,18 +34,28 @@ halftone(tree, input_socket=None, *, tone_image, uv=None, size=(1920, 816), unde
 | `input_socket` | colour socket, optional | Drawn over the screen where `under_alpha` is 1 (e.g. a continuous-tone image). None = dots on paper only. |
 | `tone_image` | bpy Image, Non-Color | Grey tone map in picture space, 1 = paper, 0 = full ink. Read only at cell centres. |
 | `uv` | vector socket | Picture-plane UV (0..1, v up); default: new Texture Coordinate UV. |
-| `size` | px | Width, height of the picture the UV spans (pixel coordinates start at its top left). |
+| `size` | px | Width, height of the picture the UV spans (pixel coordinates start at its top left). `None` (default) = the current scene's render size (it used to be the fixed (1920, 816) of the source shot; pass `size=(1920, 816)` to get that back). |
 | `cell` | px | Screen pitch. |
 | `angle` | degrees | Screen angle. |
 | `threshold` | 0..1 | Ink (1 - tone) must exceed it for a dot. |
 | `ink` | 0..1 | Maximum ink opacity. |
-| `merge` | half-cells | Dot radius at full ink = `merge * ink^2`. Above sqrt(2) = 1.41 neighbouring dots fuse. |
+| `merge` | half-cells | Dot radius = `merge * (1 - tone)^2` (the tone is the grey read at the cell centre, 1 = paper, so full ink, tone 0, gives `merge`). Above sqrt(2) = 1.41 neighbouring dots fuse. (`ink` is the opacity, not part of the radius.) |
 | `edge` | half-cells | (low, high) of the smoothstep on `radius - distance`; sets edge softness. |
-| `ink_color`, `paper_color` | RGBA, CSS sRGB | Dot and background colour. |
+| `ink_color`, `paper_color` | RGBA, CSS sRGB | Dot and background colour. **The defaults are the source shot's: a violet ink (#6A67B6) on opaque white paper.** Pass the picture's own ink colour; with `paper_color` opaque white the layer hides everything below it (see `transparent_paper`). |
+| `return_coverage` | bool | `True` returns `(colour, coverage)`: the coverage is the `blender2dkits.halftone` node's second output (0 = paper, up to `ink` = solid dot), so the screen can be used as a mask / alpha / on another colour. |
+| `transparent_paper` | bool | `True` returns `(colour, alpha)`: the paper is the ink colour with alpha 0, so only the dots remain (`alpha` = coverage; with `input_socket`, `ua + coverage (1 - ua)` where `ua` is `under_alpha`). Return it straight from the `build` of a `core.shader_layer`: the layer is then dots on transparent. `paper_color` is ignored. |
 | `filter` | `'gpu'` (default, alias `'linear'`) or `'exact'` | How the tone map is read at the cell centre: one Image Texture `Linear` lookup (what the original port does), or `Graph.tex(..., interp='Exact')` (four nearest fetches + lerp, no mip selection). Anything else raises `ValueError`. |
 
-Every numeric parameter may also be a socket. The return value is the colour socket (dots over paper, then
-`input_socket` over that by `under_alpha`). Coverage is available from the `blender2dkits.halftone` node's second output.
+Every numeric parameter may also be a socket. The default return value is the colour socket (dots over paper, then
+`input_socket` over that by `under_alpha`). The two flags above change what is returned (a tuple); `return_coverage` and
+`transparent_paper` can be combined (the return is then `(colour, alpha)`).
+
+**What it changes, and the picture's main colour.** The default is a full-frame opaque layer in one violet: it replaces what is below.
+Use `transparent_paper=True` and a layer `blend` (`'multiply'` for ink on a light picture, `'screen'` for light dots on a dark one) with a
+low `opacity`, or put the layer on one object / one band. The ink colour is the picture's own shade: on a pale-blue picture
+(`#bfe3ff`) use a deep blue ink such as `#2a5d9f`, not the default violet. **Separable parts**: the tone map (where dots are
+large) is independent of the colour; `cell`, `angle`, `merge`, `edge`, `threshold` shape the screen without touching colour;
+`return_coverage` gives the screen with no colour at all.
 
 ## Filter: gpu vs exact
 The tone lookup UV jumps from cell to cell, so with `'gpu'` the pixels of 2 x 2 quads that straddle a cell border can read a coarse mip
@@ -65,18 +77,32 @@ weights near steep dot edges; attributed by size, not isolated). A tone map is b
 ## Example
 
 ```python
-import os, sys
-sys.path.insert(0, os.environ["BL_LAB_ROOT"])
-from blender2dkits import halftone
+import numpy as np
+from blender2dkits import core, halftone
 
-# inside a material node tree `p.tree` with uv socket `uv`:
-tone = bpy.data.images.load("tone.png"); tone.colorspace_settings.name = "Non-Color"
-col = halftone.halftone(p.tree, None, tone_image=tone, uv=uv, size=(1920, 816), cell=6, angle=45)
-# feed `col` to an Emission shader
+core.new_scene("demo", 1, 1, 1920, 1080)          # new_scene first: it clears the file's images
+core.color_layer("bg", (0, 0, 1920, 1080), "#bfe3ff", z=1)       # the picture
+
+# tone map: 1 = paper, 0 = full ink (a left-to-right ramp here; use your own picture's luminance)
+ramp = np.tile(np.linspace(1.0, 0.0, 1920), (1080, 1))
+tone = core.data_image("tone", ramp)              # float, Non-Color; or core.load_image(path)
+
+def build(g, px):
+    # dots only, transparent paper: (colour, alpha) goes straight to the layer
+    return halftone.halftone(g.tree, None, tone_image=tone, cell=9, angle=45, filter="exact",
+                             ink_color=(0x2a / 255, 0x5d / 255, 0x9f / 255, 1), transparent_paper=True)
+
+core.shader_layer("dots", (0, 0, 1920, 1080), build, z=2, blend="multiply", opacity=0.6)
 ```
+
+Coverage as a mask: `col, cov = halftone.halftone(g.tree, None, tone_image=tone, return_coverage=True)`, then use `cov` as the
+alpha (`return col, cov`) or in your own graph.
 
 ## Test
 
-`python tools/run.py tests/halftone/run.py` rebuilds two frames of a private production port with the group and compares rows 132-947 with
-its reference frames (skipped when that data is missing): MAE 0.0011 (target 0.1), 0.27-0.29 % of pixels differ (max 66-76 code values, at dot rims; float
-operation order differs from the original node chain).
+`python tools/run.py tests/halftone/run.py` (needs no private data): `return_coverage` against a numpy version of the screen (max error
+under 2.5 code values), colour = mix(paper, ink, coverage), `transparent_paper` over a grey layer (paper stays grey, dots are solid ink),
+with `input_socket`, and `size=None` equal to the explicit scene size. It then rebuilds two frames of a private production port
+with the group and compares rows 132-947 with its reference frames; that part prints a `SKIP` line when the data is missing (set
+`BLENDER2DKITS_PV_ROOT` to the folder that holds `pv/common` and `pv/out/op1`): MAE 0.0011 (target 0.1), 0.27-0.29 % of pixels differ (max 66-76
+code values, at dot rims; float operation order differs from the original node chain).

@@ -138,7 +138,7 @@ def build_f1236():
         radius = p.op('ROUND', p.op('MULTIPLY', 255, address[2]))
         px = p.vec('ADD', p.vec('MULTIPLY', p.uv(), (1920, -816, 0)), (-.5, 816 - .5, 0))
         sample, inside = stretch.rank_sample(p.tree, px, M / 'clean_strip_input.png', M / 'flow_order.png',
-                                             dx, dy, radius, tap=tap)
+                                             dx, dy, radius, width=1920, height=816, tap=tap)
         x = separate(p, px)[0]
         cx = p.op('MINIMUM', 1920 - 1, p.op('MAXIMUM', 0, p.op('SUBTRACT', x, dx)))
         edge = p.op('ADD', p.op('LESS_THAN', cx, .5), p.op('GREATER_THAN', cx, 1920 - 1.5))
@@ -213,6 +213,22 @@ def unit_checks():
     for d in ((0, 1), (.6, -.8), (1, 1)):
         stretch.stretch_nodes(mat.node_tree, mat.node_tree.nodes.new('ShaderNodeTexCoord').outputs['UV'], direction=d)
     assert stretch.ensure_stretch_group() is stretch.ensure_stretch_group()
+    # width / height default to the scene's render size (they used to be 1920 x 816 whatever the scene was)
+    sc = bpy.context.scene
+    sc.render.resolution_x, sc.render.resolution_y = 320, 200
+    mat2 = bpy.data.materials.new('smoke_size'); mat2.use_nodes = True
+    uvn = mat2.node_tree.nodes.new('ShaderNodeTexCoord').outputs['UV']
+    g = stretch.stretch_nodes(mat2.node_tree, uvn, direction=(-1, 0))
+    gn = [n for n in mat2.node_tree.nodes if n.bl_idname == 'ShaderNodeGroup'][0]
+    assert (gn.inputs['Width'].default_value, gn.inputs['Height'].default_value) == (320.0, 200.0), 'stretch_nodes follows the scene size'
+    stretch.stretch_nodes(mat2.node_tree, uvn, width=1920, height=816)
+    gn2 = [n for n in mat2.node_tree.nodes if n.bl_idname == 'ShaderNodeGroup'][-1]
+    assert (gn2.inputs['Width'].default_value, gn2.inputs['Height'].default_value) == (1920.0, 816.0), 'explicit width / height win'
+    import inspect
+    assert 'width' not in inspect.signature(stretch.band_tear).parameters, 'band_tear lost its dead width argument'
+    rs = inspect.signature(stretch.rank_sample).parameters
+    assert rs['width'].default is None and rs['height'].default is None
+    print('PASS stretch_nodes / rank_sample default to the scene size; explicit sizes win; band_tear has no dead width', flush=True)
     print('unit checks ok', flush=True)
 
 

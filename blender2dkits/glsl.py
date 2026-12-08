@@ -6,8 +6,14 @@
     core.render(sc, range(1, 31), 'out')
 
 The shader is run once per frame OFFSCREEN with Blender's `gpu` module (headless, `tools/run.py` / `blender -b`), the float result is
-written to an 8-bit PNG and the PNGs are shown as an ordinary image-sequence layer (`sequence.sequence_layer`), so the layer
-composes with everything else: z, opacity, 16 blend modes, effects, blur, masks, mattes, groups, rigs, save + reopen.
+written to an 8-bit PNG (`bit_depth=16` for 16-bit, against banding in slow gradients) and the PNGs are shown as an ordinary
+image-sequence layer (`sequence.sequence_layer`), so the layer composes with everything else: z, opacity, 16 blend modes, effects,
+blur, masks, mattes, groups, rigs, save + reopen.
+
+Using one as an overlay (a texture, glow or light over other layers) rather than a full-frame background: give it a SMALL `rect`, pick
+`blend='screen'` / `'add'` (light) or `'multiply'` (shade) and a low `opacity`, and make the shader write its own alpha: three.js /
+raw shaders keep the alpha they output, a ShaderToy `mainImage` has its alpha forced to 1 unless `keep_alpha=True` (then the
+`fragColor.a` you write is kept). The result is a plain layer: `masks`, `effects`, `groups` and the matte machinery work on it.
 Frames are cached on disk by hash of (converted source, uniform values at that frame, size, textures, output mode), see
 `cache_dir()`; a second build with the same inputs renders nothing.
 
@@ -34,6 +40,7 @@ __all__ = ['convert', 'glsl_layer', 'Converted', 'GlslError', 'set_cache_dir', '
 KINDS = ('threejs', 'shadertoy', 'raw', 'auto')
 BAKE_VERSION = 1
 OUTPUTS = ('srgb', 'linear')
+BIT_DEPTHS = (8, 16)
 
 
 class GlslError(ValueError):
@@ -589,25 +596,31 @@ def cache_dir():
     return d
 
 
-def _write_png(path, rgba8):
-    """8-bit RGBA PNG, straight alpha, no colour chunks (raw code values). rgba8: (H, W, 4) uint8, row 0 = top."""
-    h, w, _ = rgba8.shape
-    raw = np.concatenate([np.zeros((h, 1), np.uint8), rgba8.reshape(h, w * 4)], 1).tobytes()
+def _write_png(path, rgba):
+    """8- or 16-bit RGBA PNG (by the array dtype uint8 / uint16), straight alpha, no colour chunks (raw code values).
+    rgba: (H, W, 4), row 0 = top."""
+    h, w, _ = rgba.shape
+    depth = 16 if rgba.dtype == np.uint16 else 8
+    rows = rgba.astype('>u2').view(np.uint8).reshape(h, w * 8) if depth == 16 else rgba.reshape(h, w * 4)
+    raw = np.concatenate([np.zeros((h, 1), np.uint8), rows], 1).tobytes()
 
     def chunk(tag, data):
         return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xFFFFFFFF)
-    png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0))
+    png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, depth, 6, 0, 0, 0))
            + chunk(b'IDAT', zlib.compress(raw, 4)) + chunk(b'IEND', b''))
     tmp = Path(str(path) + '.tmp')
     tmp.write_bytes(png)
     os.replace(tmp, path)
 
 
-def _encode(rgba_bottom_first, output):
-    """float RGBA (row 0 = bottom, as read back) -> uint8 (row 0 = top). `output='linear'`: sRGB-encode the colour."""
+def _encode(rgba_bottom_first, output, bit_depth=8):
+    """float RGBA (row 0 = bottom, as read back) -> uint8 (uint16 for `bit_depth=16`), row 0 = top. `output='linear'`: sRGB-encode
+    the colour."""
     a = np.clip(rgba_bottom_first[::-1], 0.0, 1.0).astype(np.float64)
     if output == 'linear':
         a[..., :3] = _srgb_encode(a[..., :3])
+    if bit_depth == 16:
+        return np.rint(a * 65535.0).astype(np.uint16)
     return np.rint(a * 255.0).astype(np.uint8)
 
 
@@ -626,10 +639,12 @@ def _frames_list(frames, scene):
 
 # ================================================================== the layer
 
-def render_frame(conv, w, h, values, textures=None, output='srgb'):
-    """Run a converted shader once and return the uint8 RGBA picture (row 0 = top). `values` = {uniform: value} for every
+def render_frame(conv, w, h, values, textures=None, output='srgb', bit_depth=8):
+    """Run a converted shader once and return the uint8 (uint16 for bit_depth=16) RGBA picture (row 0 = top). `values` = {uniform: value} for every
     declared uniform (no builtins are added); `textures` = {sampler: (H, W, 4) float 0..1 array, row 0 top}.
     For tests and one-off use; `glsl_layer` is the normal entry."""
+    if bit_depth not in BIT_DEPTHS:
+        raise ValueError(f'bit_depth must be one of {BIT_DEPTHS} (got {bit_depth!r})')
     p = _get_pass(conv)
     tex = {n: _texture(a) for n, a in (textures or {}).items()}
     missing = [n for n in conv.samplers if n not in tex]
@@ -639,13 +654,17 @@ def render_frame(conv, w, h, values, textures=None, output='srgb'):
         for n in missing:
             tex[n] = _texture(black)
     vals = {n: _fit(n, p.types[n], v) for n, v in values.items()}
-    return _encode(p.draw(w, h, tex, vals), output)
+    return _encode(p.draw(w, h, tex, vals), output, bit_depth)
 
 
 def glsl_layer(name, source, rect, frames=None, uniforms=None, textures=None, kind='auto', z=1, opacity=1.0, blend='normal',
                effects=None, collection=None, blur=None, soft=None, pixelate=None, size=None, output='srgb',
-               keep_alpha=False, start_frame=None, interpolation='CONSTANT'):
+               keep_alpha=False, start_frame=None, interpolation='CONSTANT', bit_depth=8):
     """A layer whose picture is a GLSL fragment shader, rendered per frame and shown as an image sequence.
+
+    OVERLAY USE: the layer is opaque unless the shader writes alpha (a ShaderToy `mainImage` has alpha forced to 1 unless `keep_alpha=True`),
+    and `blend='normal'` over a full-frame `rect` covers everything below it. To lay a shader over other layers give a small `rect`, a
+    `blend` ('screen' / 'add' for light, 'multiply' for shade) and a low `opacity`, and let the shader write its alpha.
 
     name, rect=(x, y, w, h) px (top-left origin, the picture is stretched to it), z, opacity, blend, effects, collection, blur,
     soft, pixelate: as every core layer.
@@ -665,12 +684,18 @@ def glsl_layer(name, source, rect, frames=None, uniforms=None, textures=None, ki
     output     : 'srgb' (default): the shader's colour is CSS code values 0..1 and is written as is (3-channel x 255, rounded).
                  'linear': the shader works in linear light; it is sRGB-encoded (exact formula) before writing.
     start_frame: scene frame at which `time` is 0 and `frame` is 0 (default: the first of `frames`).
+    keep_alpha : ShaderToy only: keep the alpha `mainImage` writes (default False = alpha 1). three.js / raw shaders always keep theirs.
+                 The picture is straight (not premultiplied) alpha: write colour and alpha the way a PNG holds them.
+    bit_depth  : 8 (default) or 16: bits per channel of the cached PNGs. 8 bits band in slow, dark gradients (fog, glow falloff, vignettes);
+                 16 removes it at about twice the cache size. Both are shown as raw code values.
     Returns a `core.Layer` (kind 'glsl', `k2d_source` = JSON of these parameters + the shader text); `layer.bake` =
     ``{'folder', 'rendered', 'cached', 'frames'}``."""
     import bpy
     from . import core, sequence
     if output not in OUTPUTS:
         raise ValueError(f'output must be one of {OUTPUTS}')
+    if bit_depth not in BIT_DEPTHS:
+        raise ValueError(f'bit_depth must be one of {BIT_DEPTHS} (got {bit_depth!r})')
     sc = bpy.context.scene
     conv = convert(source, kind, keep_alpha=keep_alpha)
     fr = _frames_list(frames, sc)
@@ -712,8 +737,10 @@ def glsl_layer(name, source, rect, frames=None, uniforms=None, textures=None, ki
             else:
                 v[n] = _fit(n, t, _builtin_value(conv.builtin[n], t, f, first, fps, w, h))
         values[f] = v
-        keys[f] = hashlib.sha1(json.dumps([conv.hash, w, h, output, tex_hash, sorted(v.items())], default=list)
-                               .encode()).hexdigest()
+        key_in = [conv.hash, w, h, output, tex_hash, sorted(v.items())]
+        if bit_depth != 8:                         # an 8-bit key stays what it was: old caches are still valid
+            key_in.append(bit_depth)
+        keys[f] = hashlib.sha1(json.dumps(key_in, default=list).encode()).hexdigest()
     root = cache_dir()
     objs = root / 'objects'
     objs.mkdir(exist_ok=True)
@@ -740,7 +767,7 @@ def glsl_layer(name, source, rect, frames=None, uniforms=None, textures=None, ki
                         black[..., 3] = 1.0
                         gpu_tex[n] = _texture(black)
             p = _get_pass(conv)
-            _write_png(obj_png, _encode(p.draw(w, h, gpu_tex, values[f]), output))
+            _write_png(obj_png, _encode(p.draw(w, h, gpu_tex, values[f]), output, bit_depth))
             rendered += 1
         try:
             os.link(obj_png, target)
@@ -764,7 +791,7 @@ def glsl_layer(name, source, rect, frames=None, uniforms=None, textures=None, ki
     src = {'kind': conv.kind, 'source_hash': hashlib.sha1(conv.original.encode()).hexdigest(), 'source': conv.original,
            'uniforms': {n: spec_json(v) for n, v in uniforms.items()}, 'interpolation': interpolation,
            'textures': {n: (str(s) if isinstance(s, (str, Path)) else 'array:' + tex_hash[n][:12]) for n, s in textures.items()},
-           'size': [w, h], 'output': output, 'frames': [fr[0], fr[-1]], 'start_frame': first, 'fps': fps,
+           'size': [w, h], 'output': output, 'bit_depth': bit_depth, 'frames': [fr[0], fr[-1]], 'start_frame': first, 'fps': fps,
            'keep_alpha': bool(keep_alpha), 'cache': str(folder)}
     layer.obj['k2d_kind'] = 'glsl'
     layer.obj['k2d_source'] = json.dumps(src)

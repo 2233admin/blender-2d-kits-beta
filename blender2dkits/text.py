@@ -73,12 +73,20 @@ FONT_DIRS = list(SYSTEM_FONT_DIRS)
 
 # short names -> file names inside FONT_DIRS
 FONT_ALIASES = {
-    "Barlow": "Barlow-Bold.ttf", "Barlow SemiBold": "Barlow-SemiBold.ttf", "Barlow Black": "Barlow-Black.ttf",
+    "Barlow": "Barlow-Bold.ttf", "Barlow Bold": "Barlow-Bold.ttf", "Barlow SemiBold": "Barlow-SemiBold.ttf", "Barlow Black": "Barlow-Black.ttf",
     "DINish": "DINish-Bold.ttf", "DINish Black": "DINish-Black.ttf",
     "IBM Plex Mono": "IBMPlexMono-Regular.ttf", "IBM Plex Mono SemiBold": "IBMPlexMono-SemiBold.ttf",
     "Segoe UI": "segoeui.ttf", "Segoe UI Bold": "segoeuib.ttf",
     "Times New Roman": "times.ttf", "Times New Roman Bold": "timesbd.ttf",
     "Microsoft YaHei": "msyh.ttc", "YaHei": "msyh.ttc", "Microsoft YaHei Bold": "msyhbd.ttc",
+    # Chinese display faces that are not YaHei and not song / kai / fangsong styles (nothing is shipped: these are file names looked
+    # up in FONT_DIRS / BLENDER2DKITS_FONT_DIRS, install the font or point the env var at a folder that has it).
+    "Noto Sans SC": "NotoSansSC-VF.ttf",
+    "OPlus Sans": "OPlusSans3-Bold.ttf", "OPlus Sans Bold": "OPlusSans3-Bold.ttf", "OPlus Sans Medium": "OPlusSans3-Medium.ttf",
+    "OPlus Sans Regular": "OPlusSans3-Regular.ttf",
+    "DINish Expanded": "DINishExpanded-Bold.ttf", "DINish Expanded Black": "DINishExpanded-Black.ttf",
+    "DINish Expanded Regular": "DINishExpanded-Regular.ttf",
+    "Inter": "Inter-Variable.ttf", "Inter Bold": "Inter-Bold.otf",
 }
 
 RASTER_DIR: str | None = None   # set with set_raster_dir()
@@ -1160,7 +1168,10 @@ def text_layer(name, text, font="Barlow", size_px=32, x=0, y=0, color="#ffffff",
 
     name         object name (also the base of the PNG file name).
     text         string; '\\n' starts a new line.
-    font         alias ("Barlow", "IBM Plex Mono", "Microsoft YaHei", ...), file name in the font folders, or path.
+    font         alias ("Barlow", "Barlow Bold", "IBM Plex Mono", "OPlus Sans", "Noto Sans SC", ...; see FONT_ALIASES), file name in the font
+                 folders, or path. PROJECT RULE for display / title type: do not use YaHei ("Microsoft YaHei" is kept only as a fallback
+                 alias), SimHei / Heiti, DengXian, any Huawen (STxxx) face, or any Song / Kai / FangSong style (SimSun, NSimSun, Songti,
+                 KaiTi, FangSong, Noto Serif SC, Source Han Serif); pick a modern face instead, e.g. "OPlus Sans" or "Noto Sans SC".
     size_px      font size (em) in output pixels.
     x, y         baseline anchor in output pixels (origin top-left, y down); the object location is the anchor.
     color        '#rrggbb' / '#rrggbbaa' / (r,g,b[,a]) floats 0..1 or ints 0..255; CSS sRGB code values.

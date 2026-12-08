@@ -74,7 +74,13 @@ Floats are rounded to 4 decimals. Two kinds: **Result** (has `ok`, `got`, `want`
   one per image (`cx, cy` = bbox centre, `mx, my` = centroid). `frame` = `frames[i]`, else the trailing digits of the file name (`F0010.png` -> 10), else
   the index. Use `coverage=True` for anti-aliased sub-pixel positions, `rect=` to look only where the object moves.
 - `curve(keys, easing='linear')` -> `f(frame)`: the values `anim.ease(target, path, keys, curve)` produces (same CSS cubic-bezier
-  maths; checked equal to `anim.cubic_bezier_value` to 1e-6 for every preset and custom curves). `easing` is one curve or one per segment.
+  maths; checked equal to `anim.cubic_bezier_value` to 1e-6 for every preset and custom curves). `easing` is one curve or one per segment
+  (a list). It accepts every name the `curves` module accepts, so the curve you gave the animation can be given here as it is:
+  the CSS names, the presets (`'ease-out-expo'`, `'cinema'`, `'pop'`, `'settle'`, ... and their no-dash aliases such as
+  `'easeoutexpo'`), `(x1, y1, x2, y2)`, `'cubic-bezier(...)'`. With `curves.value` (the newer blender2dkits) it also takes the Blender
+  native names (`'back-out'`, `'elastic-out'`, `'bounce-out'`, ...) and option forms (`('elastic-out', {'amplitude': 1})`), evaluated by
+  `curves.value`; without it a native name raises `ValueError` and says so. An unknown name raises `ValueError: unknown curve ...`.
+  The CSS names and four numbers evaluate exactly as before.
 - `curve_error(trk, key, expected, tol=0.5)`: Result, max |measured - expected| over the frames in px. `key` is `'x0'`, `'y0'`, `'x1'`, `'y1'`,
   `'cx'`, `'cy'`, `'mx'` or `'my'`; `expected` is `f(frame)` or a list. A frame where the object was not found fails. Fields `max_err`,
   `worst_frame`, `measured`, `expected`, `errors`.

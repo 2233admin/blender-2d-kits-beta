@@ -37,6 +37,8 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
+import sys
 from dataclasses import dataclass, field
 
 import bpy
@@ -48,8 +50,9 @@ STAGES = ('shader', 'comp', 'bake')
 _ROLE = 'k2d_fx_role'         # node custom prop in a material: 'in_c' / 'in_a' / 'out_c' / 'out_a' scaffold, or 'fx'
 _IDX = 'k2d_fx_idx'           # node custom prop: index of the effect a material node belongs to
 
-__all__ = ['Effect', 'Param', 'parse_color', 'Handle', 'register', 'add', 'set', 'of', 'stack', 'catalog', 'registry', 'spec',
-           'ensure_material', 'source_sockets', 'has_comp']
+__all__ = ['Effect', 'Param', 'scene_default', 'channel_pair', 'CHANNEL_PAIRS', 'edge_mode', 'edge_param', 'set_edge', 'EDGE_MODES',
+           'GLOW_MODES', 'parse_color', 'Handle', 'register', 'add', 'set', 'of', 'stack', 'catalog', 'registry', 'spec',
+           'ensure_material', 'source_sockets', 'has_comp', 'make', 'derive', 'chain', 'part', 'shader_run']
 
 
 # ---------------------------------------------------------------- data
@@ -74,6 +77,27 @@ class Param:
     keyable: bool = True
     type: str = 'float'
     normalize: object = None      # type 'data' only: callable(value) -> validated, JSON-able value (nested tuples); raise ValueError
+    default_fn: object = None     # optional callable() -> float: a default that follows the current scene (see `scene_default`)
+
+    def initial(self):
+        """The default to use now: `default_fn()` (e.g. the live frame size) when set, else `default`."""
+        return self.default_fn() if self.default_fn is not None else self.default
+
+
+def scene_default(axis, fraction=1.0):
+    """A `Param(default_fn=...)` default that follows the current scene's frame size: ``scene_default('w', .5)`` = half the
+    width (a centre x), ``scene_default('h')`` = the full height. `Param.default` stays the nominal 1920 x 1080 number."""
+    if axis not in ('w', 'h'):
+        raise ValueError("axis must be 'w' or 'h'")
+
+    def follow():
+        try:
+            r = bpy.context.scene.render
+            size = r.resolution_x if axis == 'w' else r.resolution_y
+        except AttributeError:                    # restricted context (no scene yet): the nominal 1920 x 1080
+            size = 1920 if axis == 'w' else 1080
+        return float(size) * fraction
+    return follow
 
 
 def _tup(v):
@@ -177,7 +201,7 @@ class _Spec:
         for k in vals:
             if k not in [p.name for p in self.params]:
                 raise ValueError(f'fx.{self.id} has no parameter {k!r} (parameters: {[p.name for p in self.params]})')
-        return Effect(self.id, {p.name: self.check(p.name, vals.get(p.name, p.default)) for p in self.params})
+        return Effect(self.id, {p.name: self.check(p.name, vals.get(p.name, p.initial())) for p in self.params})
 
 
 _REG: dict = {}
@@ -219,8 +243,37 @@ def __getattr__(name):
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
 
+class _Namespace:
+    """``fx.<ns>``: holds the constructors of the effects registered as ``'<ns>.<name>'`` (``fx.local.ink_glitch(...)``)."""
+
+    def __init__(self, name):
+        object.__setattr__(self, '_name', name)
+
+    def __repr__(self):
+        return f'<fx namespace {self._name!r}: {", ".join(sorted(k for k in vars(self) if not k.startswith("_")))}>'
+
+
+_ID_PART = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
+
+
+def _namespaced_ctor(id, ctor):
+    """Hang the constructor of the effect ``'ns.name'`` on ``fx.ns.name``. Raises ValueError for a malformed id or a
+    namespace that is already a different attribute of this module (``'core.x'`` would hide ``fx.core``)."""
+    ns, dot, short = id.partition('.')
+    if not (dot and _ID_PART.match(ns) and _ID_PART.match(short)):
+        raise ValueError(f'effect id {id!r}: a namespaced id is "<namespace>.<name>", both letters, digits and "_" (e.g. "local.ink_glitch")')
+    holder = globals().get(ns)
+    if holder is None:
+        holder = globals()[ns] = _Namespace(ns)
+    elif not isinstance(holder, _Namespace):
+        raise ValueError(f'effect id {id!r}: the namespace {ns!r} is already used by fx.{ns}; pick another prefix')
+    setattr(holder, short, ctor)
+
+
 def register(id, stage, params=(), doc='', factory=None, *, frame_dependent=True, version=0):
     """Decorator: register an effect builder under `id` and expose ``fx.<id>(...)`` (returns an `Effect`).
+    An id with one dot, ``'local.ink_glitch'``, is namespaced: it is exposed as ``fx.local.ink_glitch(...)`` and cannot clash
+    with a built-in effect (see `blender2dkits.forge` for project-local effects, `derive` and `chain`).
 
     stage 'shader': ``build(m, px, p)``. `m` is a math helper (``m('MULTIPLY_ADD', a, b, c, clamp=True)`` makes a Math node,
     folds numbers), `px` = ``(r, g, b, a)`` straight float sockets, `p` = dict parameter name -> socket or number;
@@ -259,11 +312,25 @@ def register(id, stage, params=(), doc='', factory=None, *, frame_dependent=True
             return s.make(*args, **kw)
         ctor.__name__ = id
         ctor.__doc__ = f'{s.doc}\n\nParameters: ' + ', '.join(f'{p.name}={p.default}{(" " + p.unit) if p.unit else ""}' for p in ps)
-        globals()[id] = ctor
-        if id not in __all__:
-            __all__.append(id)
+        ctor.id = id
+        if '.' in id:
+            try:
+                _namespaced_ctor(id, ctor)
+            except ValueError:
+                del _REG[id]                  # a failed registration leaves nothing behind
+                raise
+        else:
+            globals()[id] = ctor
+            if id not in __all__:
+                __all__.append(id)
         return fn
     return deco
+
+
+def make(id, *args, **kw):
+    """``fx.<id>(...)`` for an id in a variable (also for namespaced ids): the `Effect` of registry effect `id`, same arguments
+    as its constructor. ``fx.make('local.ink_glitch', radius=3)`` equals ``fx.local.ink_glitch(radius=3)``."""
+    return spec(id).make(*args, **kw)
 
 
 def registry():
@@ -283,7 +350,7 @@ def catalog():
     """The registry as plain data: ``[{'id', 'stage', 'doc', 'params': [{'name', 'default', 'unit', 'range', 'doc',
     'keyable', 'type'}]}]`` in registration order."""
     return [{'id': s.id, 'stage': s.stage, 'doc': s.doc,
-             'params': [{'name': p.name, 'default': _listify(p.default) if p.type in ('color', 'data') else p.default, 'unit': p.unit,
+             'params': [{'name': p.name, 'default': _listify(p.default) if p.type in ('color', 'data') else p.initial(), 'unit': p.unit,
                          'range': list(p.range), 'doc': p.doc,
                          'keyable': p.keyable, 'type': p.type} for p in s.params]} for s in _REG.values()]
 
@@ -893,11 +960,16 @@ def _realize(g, zero, ch):
     return g.op('ADD', zero, ch)
 
 
-def _shadow_under(g, img, dx, dy, blur_len, color, gain, source_alpha=None):
+GLOW_MODES = ('under', 'over', 'add', 'screen')
+
+
+def _shadow_under(g, img, dx, dy, blur_len, color, gain, source_alpha=None, mode=0, only=0):
     """`img` (premultiplied RGBA) with a coloured, blurred, offset copy of its alpha composited UNDER it.
 
     mask = alpha(img) shifted by (dx, dy) (CSS: +y down), blurred with sigma = blur_len * DROP_SHADOW_SIGMA_PER_BLUR;
-    shadow alpha = min(1, mask * gain * color.a), shadow colour = color.rgb (straight); result = img OVER shadow."""
+    shadow alpha = min(1, mask * gain * color.a), shadow colour = color.rgb (straight); result = img OVER shadow.
+    mode (GLOW_MODES index): 0 'under' (the default, above), 1 'over' (shadow OVER img), 2 'add' / 3 'screen' (shadow light added to /
+    screened with the premultiplied colour; alpha = union of the two, colour clamped to the alpha). only=1: the shadow alone."""
     from . import blur
     cr, cg, cb, ca = color
     a = g.split_color(img)[3]
@@ -919,10 +991,22 @@ def _shadow_under(g, img, dx, dy, blur_len, color, gain, source_alpha=None):
         ba = g.split_color(m)[0]
     alpha = g.clamp01(_mulp(g, ba, _mulp(g, gain, ca)))
     sh = g.join_color(*(_mulp(g, alpha, c) for c in (cr, cg, cb)), alpha)
-    n = g.node('CompositorNodeAlphaOver', 'Under shadow')
-    for i, v in enumerate((sh, img, 1)):
-        core.put(g.tree, n.inputs[i], v)
-    return n.outputs[0]
+    if only:
+        return sh
+    if mode in (0, 1):
+        n = g.node('CompositorNodeAlphaOver', 'Under shadow' if mode == 0 else 'Over shadow')
+        for i, v in enumerate((sh, img, 1) if mode == 0 else (img, sh, 1)):
+            core.put(g.tree, n.inputs[i], v)
+        return n.outputs[0]
+    ci, cs = g.split_color(img), g.split_color(sh)
+    union = g.clamp01(g.op('SUBTRACT', g.op('ADD', ci[3], cs[3]), g.op('MULTIPLY', ci[3], cs[3])))
+    out = []
+    for a, b in zip(ci[:3], cs[:3]):
+        v = g.op('ADD', a, b)
+        if mode == 3:
+            v = g.op('SUBTRACT', v, g.op('MULTIPLY', a, b))
+        out.append(g.op('MINIMUM', v, union))
+    return g.join_color(*out, union)
 
 
 @register('drop_shadow', 'comp',
@@ -930,15 +1014,24 @@ def _shadow_under(g, img, dx, dy, blur_len, color, gain, source_alpha=None):
            Param('dy', 0.0, 'px', (None, None), 'shadow offset downwards (CSS +y is down)'),
            Param('blur', 0.0, 'px', (0.0, None), 'CSS blur length; Gaussian sigma = blur * DROP_SHADOW_SIGMA_PER_BLUR (1.0)'),
            Param('color', _BLACK, '', (None, None), 'shadow colour, straight sRGB RGBA; its alpha is the shadow opacity',
-                 keyable=False, type='color')],
-          'CSS filter: drop-shadow(dx dy blur color): the layer alpha, coloured, blurred (sigma = blur), offset, under the layer. '
+                 keyable=False, type='color'),
+           Param('only', 0, '', (0, 1), '1 = output only the shadow (no layer on top): a shadow-only transparent layer to composite yourself',
+                 keyable=False, type='int')],
+          'DEFAULT: a BLACK, offset (dx, dy) copy of the layer alpha, composited UNDER the layer (CSS filter: drop-shadow(dx dy blur color)): '
+          'it darkens whatever lies below the layer and shows only where the layer is not opaque. Pass color for any other tint; only=1 '
+          'returns the shadow alone. The layer alpha, coloured, blurred (sigma = blur), offset, under the layer. '
           'color is #rrggbb[aa], rgb()/rgba() or an (r, g, b[, a]) tuple, static.')
 def _drop_shadow_fx(g, img, p, ctx):
-    return _shadow_under(g, img, p['dx'], p['dy'], p['blur'], p['color'], 1.0)
+    return _shadow_under(g, img, p['dx'], p['dy'], p['blur'], p['color'], 1.0, only=p['only'])
 
 
-def _glow_factory(blur=0.0, color=_BLACK, strength=1.0, threshold=None, knee=0.0):
-    return {'blur': blur, 'color': color, 'strength': strength, 'threshold': 0.0 if threshold is None else threshold, 'knee': knee}
+_norm_glow_mode = _choice('mode', GLOW_MODES)
+
+
+def _glow_factory(blur=0.0, color=_BLACK, strength=1.0, threshold=None, knee=0.0, mode='under', only=False):
+    m = mode if isinstance(mode, (int, float)) and not isinstance(mode, bool) else GLOW_MODES.index(_norm_glow_mode(mode))
+    return {'blur': blur, 'color': color, 'strength': strength, 'threshold': 0.0 if threshold is None else threshold, 'knee': knee,
+            'mode': m, 'only': int(bool(only))}
 
 
 @register('glow', 'comp',
@@ -946,11 +1039,17 @@ def _glow_factory(blur=0.0, color=_BLACK, strength=1.0, threshold=None, knee=0.0
            Param('color', _BLACK, '', (None, None), 'glow colour, straight sRGB RGBA', keyable=False, type='color'),
            Param('strength', 1.0, '', (0.0, None), 'gain on the blurred alpha; 1 = exactly drop_shadow(0, 0, blur, color)'),
            Param('threshold', 0.0, '', (0.0, 1.0), 'only parts with luma >= threshold glow (luma of the straight colour); 0 = off, the plain glow'),
-           Param('knee', 0.0, '', (0.0, None), 'width of the soft edge BELOW the threshold (0 = hard)')],
+           Param('knee', 0.0, '', (0.0, None), 'width of the soft edge BELOW the threshold (0 = hard)'),
+           Param('mode', 0, '', (0, 3), "how the glow meets the layer: 0 'under' (default, behind the layer), 1 'over', 2 'add' (light added "
+                 "to the layer), 3 'screen'; fx.glow also takes the names", keyable=False, type='int'),
+           Param('only', 0, '', (0, 1), '1 = output only the glow (no layer): a glow-only transparent layer', keyable=False, type='int')],
+          'DEFAULT IS A BLACK GLOW UNDER THE LAYER: fx.glow(blur=12) draws a dark halo, not a light one. For a light halo pass a bright '
+          "color and mode='add' (or 'screen'), or use lookfx.ae_glow. "
           'Outer glow: glow alpha = min(1, strength * color.a * gaussian(alpha * s, blur)), colour = color, under the layer. '
           's = 1 without threshold; with threshold s = clamp(1 + (L - threshold) / knee), L = .2126 R + .7152 G + .0722 B of the straight '
           'colour (knee 0: s = 1 where L >= threshold, else 0). strength 1, threshold 0 is identical to drop_shadow(0, 0, blur, color). '
-          'fx.glow(..., threshold=None) is the same as 0.',
+          'fx.glow(..., threshold=None) is the same as 0. mode picks the composite (under / over / add / screen), only=True returns the '
+          'glow alone. It works on any layer or group, the halo follows the layer alpha.',
           factory=_glow_factory)
 def _glow_fx(g, img, p, ctx):
     t, knee = p['threshold'], p['knee']
@@ -962,21 +1061,49 @@ def _glow_fx(g, img, p, ctx):
         inv = _op(g, 'DIVIDE', 1.0, _op(g, 'MAXIMUM', knee, 1e-6))
         s = g.clamp01(g.op('ADD', g.op('MULTIPLY', g.op('SUBTRACT', lum, t), inv), 1.0))
         src = g.op('MULTIPLY', a, s)
-    return _shadow_under(g, img, 0.0, 0.0, p['blur'], p['color'], p['strength'], src)
+    return _shadow_under(g, img, 0.0, 0.0, p['blur'], p['color'], p['strength'], src, p['mode'], p['only'])
+
+
+CHANNEL_PAIRS = ('rb', 'br', 'rg', 'gr', 'gb', 'bg')
+"""Channel pairs of `chromatic_aberration`, `distortfx.optics_compensation` and `distortfx.scan_jitter` (`channels=`): the FIRST
+letter's channel moves one way (red: -amount, 'outward'), the SECOND letter's the other way (blue: +amount), the third
+channel stays. 'rb' (index 0) is the classic red / blue fringe with green fixed."""
+
+
+def channel_pair(value):
+    """`channels=` name ('rb', 'BR', 'r-b' ...) or CHANNEL_PAIRS index -> the index (ValueError otherwise)."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if int(value) != value or not 0 <= int(value) < len(CHANNEL_PAIRS):
+            raise ValueError(f'channels index must be 0..{len(CHANNEL_PAIRS) - 1} (got {value!r})')
+        return int(value)
+    k = ''.join(c for c in str(value).lower() if c in 'rgb')
+    if k not in CHANNEL_PAIRS:
+        raise ValueError(f'channels must be one of {CHANNEL_PAIRS}: the first moves -amount, the second +amount, the third stays (got {value!r})')
+    return CHANNEL_PAIRS.index(k)
+
+
+def _chromatic_factory(amount=0.0, angle=0.0, channels='rb', **kw):
+    return dict(amount=amount, angle=angle, channels=channel_pair(channels), **kw)
 
 
 @register('chromatic_aberration', 'comp',
           [Param('amount', 0.0, 'px', (None, None), 'channel shift in px: red moves -amount, blue +amount along the angle'),
-           Param('angle', 0.0, 'deg', (None, None), 'direction of the split, degrees clockwise from +x (CSS: y is down); 0 = red left, blue right')],
-          'RGB split by per-channel translation of the premultiplied pass: red by -amount * (cos a, sin a), green fixed, blue by '
-          '+amount * (cos a, sin a); alpha = max of the three shifted alphas. Fractional shifts are bilinear.')
+           Param('angle', 0.0, 'deg', (None, None), 'direction of the split, degrees clockwise from +x (CSS: y is down); 0 = red left, blue right'),
+           Param('channels', 0, '', (0, 5), "which two channels split: 0 'rb' (default: red -amount, blue +amount, green fixed), 1 'br', 2 'rg', "
+                 "3 'gr', 4 'gb', 5 'bg' (first letter -amount, second +amount, the third stays); fx.chromatic_aberration also takes the names",
+                 keyable=False, type='int')],
+          'RGB split by per-channel translation of the premultiplied pass: by default red by -amount * (cos a, sin a), green fixed, blue by '
+          '+amount * (cos a, sin a) (channels="rb"; other pairs via channels=); alpha = max of the shifted alphas. Fractional shifts are bilinear. '
+          'Default amount 0 = off; it fringes red/blue only, so on a coloured palette check that the fringe colours suit it.',
+          factory=_chromatic_factory)
 def _chromatic_aberration_fx(g, img, p, ctx):
     amount, angle = p['amount'], p['angle']
     if _is_num(amount) and amount == 0:
         return img
+    first, second = ('rgb'.index(c) for c in CHANNEL_PAIRS[p['channels']])
     m = _M(g)
     rad = m('MULTIPLY', angle, math.pi / 180)
-    ox = m('MULTIPLY', amount, m('COSINE', rad))          # blue's shift in CSS coordinates (x right, y down)
+    ox = m('MULTIPLY', amount, m('COSINE', rad))          # the second channel's shift in CSS coordinates (x right, y down)
     oy = m('MULTIPLY', amount, m('SINE', rad))
 
     def shifted(sx, sy, label):
@@ -988,15 +1115,18 @@ def _chromatic_aberration_fx(g, img, p, ctx):
         return n.outputs[0]
     neg = lambda v: -v if _is_num(v) else m('MULTIPLY', v, -1.0)
     # Translate: +X right, +Y up. CSS +y is down, so the translate Y is the negated CSS y.
-    red = shifted(neg(ox), oy, 'Red shift')              # css shift (-ox, -oy)  ->  translate (-ox, +oy)
-    blue = shifted(ox, neg(oy), 'Blue shift')            # css shift (+ox, +oy)  ->  translate (+ox, -oy)
-    r = g.split_color(red)
+    names = 'Red', 'Green', 'Blue'
+    lo = shifted(neg(ox), oy, f'{names[first]} shift')    # css shift (-ox, -oy)  ->  translate (-ox, +oy)
+    hi = shifted(ox, neg(oy), f'{names[second]} shift')   # css shift (+ox, +oy)  ->  translate (+ox, -oy)
+    r = g.split_color(lo)
     gg = g.split_color(img)
-    b = g.split_color(blue)
+    b = g.split_color(hi)
     zero = g.op('MULTIPLY', gg[3], 0.0)
-    rr, rb, ra, ba_ = (_realize(g, zero, c) for c in (r[0], b[2], r[3], b[3]))
-    alpha = g.op('MAXIMUM', g.op('MAXIMUM', ra, gg[3]), ba_)
-    return g.join_color(rr, gg[1], rb, alpha)
+    lo_c, hi_c, lo_a, hi_a = (_realize(g, zero, c) for c in (r[first], b[second], r[3], b[3]))
+    alpha = g.op('MAXIMUM', g.op('MAXIMUM', lo_a, gg[3]), hi_a)
+    out = list(gg[:3])
+    out[first], out[second] = lo_c, hi_c
+    return g.join_color(*out, alpha)
 
 
 # ---------------------------------------------------------------- vignette, displace (comp stage)
@@ -1050,8 +1180,37 @@ def _vignette_fx(g, img, p, ctx):
 
 _MAPS = {}
 
+EDGE_MODES = ('clip', 'extend', 'repeat')
+_EDGE_NODE = {'clip': 'Clip', 'extend': 'Extend', 'repeat': 'Repeat'}
 
-def _map_factory(map=None, scale_x=0.0, scale_y=None, channel_x='R', channel_y='G', **kw):
+
+def edge_mode(value):
+    """`edge=` name ('clip', 'extend', 'repeat') or EDGE_MODES index -> the index (ValueError otherwise)."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if int(value) != value or not 0 <= int(value) < len(EDGE_MODES):
+            raise ValueError(f'edge index must be 0..{len(EDGE_MODES) - 1} (got {value!r})')
+        return int(value)
+    k = str(value).strip().lower()
+    if k not in EDGE_MODES:
+        raise ValueError(f'edge must be one of {EDGE_MODES} (got {value!r})')
+    return EDGE_MODES.index(k)
+
+
+def edge_param(default=0):
+    """The shared `edge` Param of the warp effects: what a pixel samples when the warp reaches past the frame. 'clip' (0) =
+    transparent black (shows the layer's backdrop), 'extend' (1) = the nearest edge pixel is repeated, 'repeat' (2) = the frame tiles."""
+    return Param('edge', default, '', (0, 2), "sampling outside the frame: 0 'clip' (transparent), 1 'extend' (edge pixels repeat), "
+                 "2 'repeat' (the frame tiles); the effect also takes the names", keyable=False, type='int')
+
+
+def set_edge(node, edge):
+    """Set a warp node's Extension X / Y from an `edge` index."""
+    for nm in ('Extension X', 'Extension Y'):
+        if nm in node.inputs:
+            node.inputs[nm].default_value = _EDGE_NODE[EDGE_MODES[int(edge)]]
+
+
+def _map_factory(map=None, scale_x=0.0, scale_y=None, channel_x='R', channel_y='G', edge='clip', **kw):
     if map is None:
         raise ValueError('fx.displace needs map= (an image name, a PNG path or a numpy array)')
     if isinstance(map, (str, bytes, os.PathLike)):
@@ -1076,7 +1235,7 @@ def _map_factory(map=None, scale_x=0.0, scale_y=None, channel_x='R', channel_y='
         i = {'R': 0, 'G': 1, 'B': 2, 'A': 3}.get(v.upper() if isinstance(v, str) else v, v)
         return i
     return dict(map=name, scale_x=scale_x, scale_y=scale_x if scale_y is None else scale_y,
-                channel_x=ch(channel_x), channel_y=ch(channel_y), **kw)
+                channel_x=ch(channel_x), channel_y=ch(channel_y), edge=edge_mode(edge), **kw)
 
 
 def _norm_map(v):
@@ -1103,10 +1262,11 @@ def _resolve_map(name):
            Param('scale_y', 0.0, 'px', (None, None), 'SVG scale for y (CSS: y down)'),
            Param('channel_x', 0, '', (0, 3), 'map channel for x: 0 R, 1 G, 2 B, 3 A (fx.displace also takes "R" "G" "B" "A")',
                  keyable=False, type='int'),
-           Param('channel_y', 1, '', (0, 3), 'map channel for y', keyable=False, type='int')],
+           Param('channel_y', 1, '', (0, 3), 'map channel for y', keyable=False, type='int'),
+           edge_param()],
           'SVG feDisplacementMap on the premultiplied pass: P\'(x, y) = P(x + scale_x (XC(x, y) - 0.5), y + scale_y (YC(x, y) - 0.5)), '
           'y down, XC / YC the chosen channels of the map (raw values, sRGB code values for a PNG = color-interpolation-filters="sRGB"), '
-          'bilinear sampling, transparent black outside the frame. The map is stretched (nearest) to the frame when its size differs.',
+          'bilinear sampling, transparent black outside the frame (edge="extend" / "repeat" for the other two). The map is stretched (nearest) to the frame when its size differs.',
           factory=_map_factory)
 def _displace_fx(g, img, p, ctx):
     sx, sy = p['scale_x'], p['scale_y']
@@ -1122,9 +1282,7 @@ def _displace_fx(g, img, p, ctx):
     core.put(g.tree, n.inputs[0], img)
     core.put(g.tree, n.inputs['Displacement'], g._xyz(dx, dy))
     n.inputs['Interpolation'].default_value = 'Bilinear'
-    for nm in ('Extension X', 'Extension Y'):
-        if nm in n.inputs:
-            n.inputs[nm].default_value = 'Clip'
+    set_edge(n, p['edge'])
     return n.outputs[0]
 
 
@@ -1279,9 +1437,9 @@ def stack(target):
         params = {}
         for p in s.params:
             if p.type == 'data':
-                params[p.name] = _data_of(o, _pname(i, p.name), r['params'].get(p.name, p.default))
+                params[p.name] = _data_of(o, _pname(i, p.name), r['params'].get(p.name, p.initial()))
                 continue
-            v = o.get(_pname(i, p.name), r['params'].get(p.name, p.default))
+            v = o.get(_pname(i, p.name), r['params'].get(p.name, p.initial()))
             params[p.name] = tuple(float(x) for x in v) if p.type == 'color' else int(v) if p.type == 'int' else float(v)
         out.append({'id': s.id, 'stage': s.stage, 'params': params})
     return out
@@ -1558,12 +1716,12 @@ def _mat_param(g, obj, i, eid, p):
     """Float socket carrying the custom property of parameter p, always driven (Single Property driver)."""
     prop = _pname(i, p.name)
     if p.type == 'color':                  # static: baked into the material as numbers (a change goes through fx.set)
-        return tuple(float(x) for x in obj.get(prop, p.default))
+        return tuple(float(x) for x in obj.get(prop, p.initial()))
     if p.type == 'data':
-        return _data_of(obj, prop, p.default)
+        return _data_of(obj, prop, p.initial())
     n = g.node('ShaderNodeMath', f'{eid}.{p.name}')
     n.operation = 'ADD'
-    n.inputs[0].default_value = float(obj.get(prop, p.default))
+    n.inputs[0].default_value = float(obj.get(prop, p.initial()))
     n.inputs[1].default_value = 0.0
     core._drive(n.inputs[0], obj, prop)
     return n.outputs[0]
@@ -1653,14 +1811,27 @@ class _Ctx:
 
 def _comp_param(g, obj, i, eid, p):
     prop = _pname(i, p.name)
-    v = obj.get(prop, p.default)
+    v = obj.get(prop, p.initial())
     if p.type == 'color':
         return tuple(float(x) for x in v)
     if p.type == 'data':
-        return _data_of(obj, prop, p.default)
+        return _data_of(obj, prop, p.initial())
     if p.keyable and core._prop_animated(obj, prop):
         return core._prop_socket(g, obj, prop, f'{eid}.{p.name}')
     return int(v) if p.type == 'int' else float(v)
+
+
+def shader_run(g, img, steps):
+    """Run shader-stage builders in the compositor on `img` (premultiplied RGBA socket); returns the new premultiplied socket.
+    `steps` = ``[(builder, params), ...]`` (a 'shader' effect's ``spec.builder`` and its parameter dict). The run is wrapped
+    in un-premultiply ... premultiply, so the builders see the straight colour and the alpha, exactly as in a material. This is
+    what `apply_comp` does for a run of shader effects between comp effects; `forge.chain` uses it for mixed chains."""
+    straight = _straight(g, img, 'fx straight')
+    m = _M(g)
+    px = tuple(m('ADD', c, 0.0, clamp=True) for c in g.split_color(straight))
+    for builder, params in steps:
+        px = builder(m, px, params)
+    return _premul(g, g.join_color(*px), 'fx premultiply')
 
 
 def apply_comp(g, img, target, width, height, upto=None):
@@ -1680,16 +1851,12 @@ def apply_comp(g, img, target, width, height, upto=None):
     def flush(img):
         if not run:
             return img
-        straight = _straight(g, img, 'fx straight')
-        m = _M(g)
-        px = tuple(m('ADD', c, 0.0, clamp=True) for c in g.split_color(straight))
+        steps = []
         for i, row in run:
             s = spec(row['id'])
-            px = s.builder(m, px, {q.name: _comp_param(g, o, i, s.id, q) for q in s.params})
-        joined = g.join_color(*px)
-        result = _premul(g, joined, 'fx premultiply')
+            steps.append((s.builder, {q.name: _comp_param(g, o, i, s.id, q) for q in s.params}))
         run.clear()
-        return result
+        return shader_run(g, img, steps)
 
     for i, row in rest:
         s = spec(row['id'])
@@ -1703,3 +1870,28 @@ def apply_comp(g, img, target, width, height, upto=None):
             continue
         img = s.builder(g, img, {q.name: _comp_param(g, o, i, s.id, q) for q in s.params}, ctx)
     return flush(img)
+
+
+# ---------------------------------------------------------------- building new effects out of old ones (see forge.py)
+
+def derive(base, new_id, **kw):
+    """A new effect made from registry effect `base`: other defaults, some parameters frozen, extra parameters, a wrapper around
+    the base builder. Returns the new constructor (``fx.local.<name>``). Arguments and the rules: `blender2dkits.forge.derive`."""
+    from . import forge
+    return forge.derive(base, new_id, _globals=sys._getframe(1).f_globals, **kw)
+
+
+def chain(new_id, steps, **kw):
+    """A new effect that runs `steps` (a list of `fx.Effect`, e.g. ``[fx.ink_bleed(bleed_radius=6), fx.scan_jitter(amount=8)]``)
+    one after the other, with chosen parameters exposed (and keyable) under new names. Returns the new constructor. Arguments and
+    the rules: `blender2dkits.forge.chain`."""
+    from . import forge
+    return forge.chain(new_id, steps, _globals=sys._getframe(1).f_globals, **kw)
+
+
+def part(effect, *args, **kw):
+    """A registry effect as a callable building block for your own builder: ``fx.part('ink_bleed', bleed_radius=3)(g, img, ctx)``
+    returns the output socket, with every parameter you did not give filled with the default (numbers and sockets both work).
+    Arguments and the rules: `blender2dkits.forge.part`."""
+    from . import forge
+    return forge.part(effect, *args, **kw)

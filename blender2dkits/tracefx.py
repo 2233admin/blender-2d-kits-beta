@@ -90,17 +90,39 @@ STYLE_PRESETS = {
         'ink_opacity': 0.84, 'ink_color': '#272b28',
         'rim_width': 2.0, 'rim_strength': 0.22, 'shadow_blur': 10.0, 'shadow_opacity': 0.20,
     },
+    'airy_veil': {
+        'paper_opacity': 0.22, 'diffusion': 6.5, 'paper_color': '#e8f2fc', 'absorption': 0.08,
+        'fiber_strength': 0.14, 'fiber_scale': 30.0, 'ripple_amount': 0.0, 'ripple_scale': 85.0,
+        'bleed_radius': 1.2, 'bleed_spread': 0.4, 'bleed_opacity': 0.26, 'bleed_mode': 'multiply',
+        'ink_blur': 0.2, 'edge_pooling': 0.08, 'wicking': 0.5, 'fiber_breakup': 0.06,
+        'ink_opacity': 0.88, 'ink_color': '#1d2d44',
+        'rim_width': 1.2, 'rim_strength': 0.18, 'shadow_blur': 6.0, 'shadow_opacity': 0.10,
+    },
+    'tinted_glass_veil': {
+        'paper_opacity': 0.28, 'diffusion': 9.0, 'paper_color': '#d6e8fa', 'absorption': 0.10,
+        'fiber_strength': 0.12, 'fiber_scale': 34.0, 'ripple_amount': 0.18, 'ripple_scale': 95.0,
+        'bleed_radius': 1.6, 'bleed_spread': 0.5, 'bleed_opacity': 0.30, 'bleed_mode': 'multiply',
+        'ink_blur': 0.25, 'edge_pooling': 0.10, 'wicking': 0.6, 'fiber_breakup': 0.08,
+        'ink_opacity': 0.90, 'ink_color': '#18304d',
+        'rim_width': 1.5, 'rim_strength': 0.22, 'shadow_blur': 7.0, 'shadow_opacity': 0.12,
+    },
 }
 
 _PRESET_ALIASES = {'vellum_hud': 'holographic_hud'}
-_GROUP_VERSION = 2
+_GROUP_VERSION = 3
 _BLEED_MODES = ('normal', 'multiply', 'screen')
+_PAPER_BLENDS = ('normal', 'multiply', 'screen', 'overlay')
+_PAPER_OUTPUTS = ('composite', 'veil', 'mask')
 _EXTRACT_MODES = ('soft_ink', 'threshold', 'line_valley')
 _HOMOGENIZE_VARIANTS = {
     'standard': {'black_lift': 0.06, 'white_cap': 0.90, 'contrast': 12.0, 'grain_intensity': 0.30,
                  'grain_size': 1.2, 'soft_mix': 0.08, 'soft_sigma': 2.0, 'vignette': 0.12, 'sharpen': 14.0},
     'high_contrast': {'black_lift': 0.04, 'white_cap': 0.94, 'contrast': 32.0, 'grain_intensity': 0.35,
                       'grain_size': 1.2, 'soft_mix': 0.06, 'soft_sigma': 1.8, 'vignette': 0.16, 'sharpen': 18.0},
+    # Light touch for pictures that already have their own grade: barely lifts blacks / caps whites, faint grain,
+    # no softness, no vignette, no sharpening.
+    'subtle': {'black_lift': 0.015, 'white_cap': 0.985, 'contrast': 4.0, 'grain_intensity': 0.12,
+               'grain_size': 1.2, 'soft_mix': 0.0, 'soft_sigma': 1.0, 'vignette': 0.0, 'sharpen': 0.0},
 }
 
 
@@ -302,7 +324,13 @@ def _fiber_noise(g, px, py, fiber_scale, seed, label):
 # ---------------------------------------------------------------- reusable Blender 5.3 node groups
 
 def ensure_trace_group():
-    """``blender2dkits.trace_paper``: optical vellum scattering, fill-opacity veil, fiber/ripple texture, cutout SDF, rim & shadow."""
+    """``blender2dkits.trace_paper``: optical vellum scattering, fill-opacity veil, fiber/ripple texture, cutout SDF, rim & shadow.
+
+    Two switches (group sockets ``Paper Blend`` / ``Output Mode``): the paper colour can combine with the backdrop by
+    ``normal`` (default, replaces) / ``multiply`` / ``screen`` / ``overlay``; and the output can be the ``composite``
+    (default: the backdrop seen through the sheet), the ``veil`` alone (premultiplied RGBA: paper colour x ``Paper Opacity``
+    inside the sheet shape plus its shadow, transparent elsewhere, no backdrop) or the sheet ``mask`` (grey, alpha 1).
+    """
     specs = [
         ('Mask', 'NodeSocketColor', (1.0, 1.0, 1.0, 1.0)),
         ('Texture', 'NodeSocketColor', (0.5, 0.5, 0.5, 1.0)),
@@ -334,6 +362,8 @@ def ensure_trace_group():
         ('Shadow Blur', 'NodeSocketFloat', 8.0, 0.0, 500.0),
         ('Shadow DX', 'NodeSocketFloat', 4.0, -2000.0, 2000.0),
         ('Shadow DY', 'NodeSocketFloat', 8.0, -2000.0, 2000.0),
+        ('Paper Blend', 'NodeSocketFloat', 0.0, 0.0, 3.0),
+        ('Output Mode', 'NodeSocketFloat', 0.0, 0.0, 2.0),
     ]
     ng, g, i, go = _new_comp_group('blender2dkits.trace_paper', specs)
     if g is None:
@@ -372,13 +402,35 @@ def ensure_trace_group():
     fiber_block = g.op('ADD', 0.25, g.op('MULTIPLY', 0.75, g.op('SUBTRACT', 1.0, fiber_val)))
     trans_base = g.op('MULTIPLY', one_m_po, g.op('SUBTRACT', 1.0, g.op('MULTIPLY', g.op('MULTIPLY', po, beta), fiber_block)))
 
+    # Paper blend (socket 'Paper Blend': 0 normal, 1 multiply, 2 screen, 3 overlay): how the paper colour meets the
+    # (diffused) backdrop.  Normal weights are exactly 0, so the default arithmetic is untouched; where the backdrop is
+    # transparent the blend falls back to normal.
+    pbm = i['Paper Blend']
+    w_mul = g.op('MULTIPLY', g.op('GREATER_THAN', pbm, 0.5), g.op('LESS_THAN', pbm, 1.5))
+    w_scr = g.op('MULTIPLY', g.op('GREATER_THAN', pbm, 1.5), g.op('LESS_THAN', pbm, 2.5))
+    w_ovl = g.op('GREATER_THAN', pbm, 2.5)
+    w_any = g.op('ADD', w_mul, g.op('ADD', w_scr, w_ovl))
+    da_safe = g.op('MAXIMUM', da, 1e-4)
+
     paper_rgb = []
     sheet_rgb = []
+    film_rgb = []
     for ch_p, ch_d in zip((pr, pg, pb), (dr, dg, db)):
         pc = g.clamp01(g.op('ADD', ch_p, g.op('ADD', fiber_delta, ripple_delta)))
         paper_rgb.append(pc)
-        c_out = g.clamp01(g.op('ADD', g.op('MULTIPLY', pc, po), g.op('MULTIPLY', ch_d, trans_base)))
+        ds = g.clamp01(g.op('DIVIDE', ch_d, da_safe))
+        bl_mul = g.op('MULTIPLY', pc, ds)
+        bl_scr = g.op('SUBTRACT', 1.0, g.op('MULTIPLY', g.op('SUBTRACT', 1.0, pc), g.op('SUBTRACT', 1.0, ds)))
+        bl_ovl_hi = g.op('SUBTRACT', 1.0, g.op('MULTIPLY', 2.0, g.op('MULTIPLY', g.op('SUBTRACT', 1.0, ds),
+                                                                      g.op('SUBTRACT', 1.0, pc))))
+        bl_ovl = g.lerp(bl_ovl_hi, g.op('MULTIPLY', 2.0, bl_mul), g.op('LESS_THAN', ds, 0.5))
+        bl = g.op('ADD', g.op('MULTIPLY', w_mul, bl_mul),
+                  g.op('ADD', g.op('MULTIPLY', w_scr, bl_scr), g.op('MULTIPLY', w_ovl, bl_ovl)))
+        pt = g.op('ADD', g.op('MULTIPLY', pc, g.op('SUBTRACT', 1.0, g.op('MULTIPLY', w_any, da))),
+                  g.op('MULTIPLY', bl, da))
+        c_out = g.clamp01(g.op('ADD', g.op('MULTIPLY', pt, po), g.op('MULTIPLY', ch_d, trans_base)))
         sheet_rgb.append(c_out)
+        film_rgb.append(g.op('MULTIPLY', pc, po))
     sheet_a = g.clamp01(g.op('ADD', po, g.op('MULTIPLY', da, one_m_po)))
 
     # 4. Inner rim edge highlight on localized sheets
@@ -411,6 +463,20 @@ def ensure_trace_group():
     under_rgba = ao.outputs[0]
 
     final = _mix_rgba(g, under_rgba, sheet_rgba, M)
+
+    # Output mode (socket 'Output Mode': 0 composite, 1 veil layer alone, 2 mask): the weights are exactly 0 for composite.
+    om = i['Output Mode']
+    w_veil = g.op('MULTIPLY', g.op('GREATER_THAN', om, 0.5), g.op('LESS_THAN', om, 1.5))
+    w_mask = g.op('GREATER_THAN', om, 1.5)
+    film_a = g.clamp01(g.op('MULTIPLY', po, M))
+    one_m_fa = g.op('SUBTRACT', 1.0, film_a)
+    sh_r, sh_g, sh_b, sh_a = g.split_color(sh_rgba)
+    veil_rgba = g.join_color(g.op('ADD', g.op('MULTIPLY', film_rgb[0], M), g.op('MULTIPLY', sh_r, one_m_fa)),
+                             g.op('ADD', g.op('MULTIPLY', film_rgb[1], M), g.op('MULTIPLY', sh_g, one_m_fa)),
+                             g.op('ADD', g.op('MULTIPLY', film_rgb[2], M), g.op('MULTIPLY', sh_b, one_m_fa)),
+                             g.clamp01(g.op('ADD', film_a, g.op('MULTIPLY', sh_a, one_m_fa))))
+    final = _mix_rgba(g, final, veil_rgba, w_veil)
+    final = _mix_rgba(g, final, g.join_color(M, M, M, 1.0), w_mask)
     core.put(g.tree, go.inputs[0], final)
     g.arrange()
     return ng
@@ -434,6 +500,8 @@ def ensure_bleed_group():
         ('Fiber Breakup', 'NodeSocketFloat', 0.12, 0.0, 1.0),
         ('Seed', 'NodeSocketFloat', 0.0, -1e4, 1e4),
         ('Use Texture', 'NodeSocketFloat', 0.0, 0.0, 1.0),
+        ('Core Darken', 'NodeSocketFloat', 0.22, 0.0, 1.0),
+        ('Pool Depth', 'NodeSocketFloat', 0.45, 0.0, 1.0),
     ]
     ng, g, i, go = _new_comp_group('blender2dkits.ink_bleed', specs)
     if g is None:
@@ -472,7 +540,7 @@ def ensure_bleed_group():
 
     inner_a = g.split_color(_gauss(g, _gray(g, ca), 1.5))[0]
     pool_band = g.op('MULTIPLY', g.clamp01(g.op('MULTIPLY', g.op('SUBTRACT', ca, inner_a), 3.0)), ca)
-    pool_mul = g.op('SUBTRACT', 1.0, g.op('MULTIPLY', g.clamp01(i['Edge Pooling']), g.op('MULTIPLY', 0.45, pool_band)))
+    pool_mul = g.op('SUBTRACT', 1.0, g.op('MULTIPLY', g.clamp01(i['Edge Pooling']), g.op('MULTIPLY', i['Pool Depth'], pool_band)))
     cr = g.op('MULTIPLY', cr, pool_mul)
     cg = g.op('MULTIPLY', cg, pool_mul)
     cb = g.op('MULTIPLY', cb, pool_mul)
@@ -512,7 +580,7 @@ def ensure_bleed_group():
     is_mul = g.op('MULTIPLY', g.op('GREATER_THAN', i['Bleed Mode'], 0.5),
                   g.op('LESS_THAN', i['Bleed Mode'], 1.5))
     is_scr = g.op('GREATER_THAN', i['Bleed Mode'], 1.5)
-    core_shade = g.op('SUBTRACT', 1.0, g.op('MULTIPLY', is_mul, g.op('MULTIPLY', 0.22, halo_a)))
+    core_shade = g.op('SUBTRACT', 1.0, g.op('MULTIPLY', is_mul, g.op('MULTIPLY', i['Core Darken'], halo_a)))
     one_m_ca = g.op('SUBTRACT', 1.0, core_a)
     out_a = g.clamp01(g.op('ADD', core_a, g.op('MULTIPLY', halo_a, one_m_ca)))
     out_rgb = []
@@ -698,7 +766,14 @@ def _trace_paper_factory(preset=None, box=None, scale='auto', fiber_tex=None, ma
               Param('fiber_tex', '', '', (None, None), 'optional tileable fiber texture (path, name, or ndarray)',
                     keyable=False, type='data', normalize=_norm_tex),
               Param('mask_map', '', '', (None, None), 'optional sheet cutout mask image (path, name, or ndarray)',
-                    keyable=False, type='data', normalize=_norm_tex)],
+                    keyable=False, type='data', normalize=_norm_tex),
+              Param('paper_blend', 'normal', '', (None, None),
+                    'how the paper colour meets the backdrop: normal | multiply | screen | overlay',
+                    keyable=False, type='data', normalize=fx._choice('paper_blend', _PAPER_BLENDS)),
+              Param('output', 'composite', '', (None, None),
+                    'composite (backdrop seen through the sheet) | veil (premultiplied paper film + shadow alone, transparent '
+                    'elsewhere) | mask (sheet shape, grey)',
+                    keyable=False, type='data', normalize=fx._choice('output', _PAPER_OUTPUTS))],
              'Translucent optical tracing paper pass backed by node group blender2dkits.trace_paper.',
              factory=_trace_paper_factory)
 def _trace_paper_fx(g, img, p, ctx):
@@ -710,6 +785,8 @@ def _trace_paper_fx(g, img, p, ctx):
     core.put(g.tree, node.inputs['Frame H'], float(ctx.height))
     core.put(g.tree, node.inputs['Paper Color'], p['paper_color'])
     core.put(g.tree, node.inputs['Shadow Color'], p['shadow_color'])
+    core.put(g.tree, node.inputs['Paper Blend'], float(_PAPER_BLENDS.index(p['paper_blend'])))
+    core.put(g.tree, node.inputs['Output Mode'], float(_PAPER_OUTPUTS.index(p['output'])))
 
     scaled_map = {
         'Diffusion': p['diffusion'], 'Fiber Scale': p['fiber_scale'], 'Ripple Scale': p['ripple_scale'],
@@ -777,7 +854,9 @@ def _ink_bleed_factory(preset=None, scale='auto', fiber_tex=None, bleed_mode=Non
               Param('seed', 0.0, '', (None, None), 'procedural noise seed'),
               Param('scale', 0.0, '', (0.0, None), 'pixel scale multiplier (0 = auto max(W,H)/3000)', keyable=False),
               Param('fiber_tex', '', '', (None, None), 'optional fiber texture',
-                    keyable=False, type='data', normalize=_norm_tex)],
+                    keyable=False, type='data', normalize=_norm_tex),
+              Param('core_darken', 0.22, '', (0.0, 1.0), 'multiply mode: how much the stroke core darkens under the halo'),
+              Param('pool_depth', 0.45, '', (0.0, 1.0), 'how dark the pooled pigment contour gets at edge_pooling = 1')],
              'Physical paper ink bleed and fiber wicking backed by node group blender2dkits.ink_bleed.',
              factory=_ink_bleed_factory)
 def _ink_bleed_fx(g, img, p, ctx):
@@ -796,7 +875,8 @@ def _ink_bleed_fx(g, img, p, ctx):
         core.put(g.tree, node.inputs[sock_name], _scale_param(g, val, s))
 
     for sock_name, val in (('Bleed Opacity', p['bleed_opacity']), ('Edge Pooling', p['edge_pooling']),
-                           ('Fiber Breakup', p['fiber_breakup']), ('Seed', p['seed'])):
+                           ('Fiber Breakup', p['fiber_breakup']), ('Seed', p['seed']),
+                           ('Core Darken', p['core_darken']), ('Pool Depth', p['pool_depth'])):
         core.put(g.tree, node.inputs[sock_name], val)
 
     if p['fiber_tex']:
@@ -900,7 +980,7 @@ def _homogenize_factory(variant='high_contrast', grain_animated=False, **kw):
 
 
 @fx.register('homogenize', 'comp',
-             [Param('variant', 'high_contrast', '', (None, None), 'standard | high_contrast',
+             [Param('variant', 'high_contrast', '', (None, None), 'standard | high_contrast | subtle',
                     keyable=False, type='data', normalize=fx._choice('variant', tuple(_HOMOGENIZE_VARIANTS))),
               Param('black_lift', 0.04, '', (0.0, 0.3), 'minimum output black code value'),
               Param('white_cap', 0.94, '', (0.6, 1.0), 'maximum output white code value'),
@@ -911,7 +991,14 @@ def _homogenize_factory(variant='high_contrast', grain_animated=False, **kw):
               Param('soft_mix', 0.06, '', (0.0, 1.0), 'optical halation/softness mix'),
               Param('soft_sigma', 1.8, 'px', (0.0, None), 'optical softness sigma in px'),
               Param('vignette', 0.16, '', (0.0, 1.0), 'corner darkening vignette amount'),
-              Param('sharpen', 18.0, '', (0.0, 100.0), 'unsharp crispness recovery %')],
+              Param('sharpen', 18.0, '', (0.0, 100.0), 'unsharp crispness recovery %'),
+              Param('vignette_radius', 0.55, '', (0.0, 2.0), 'vignette radius (fraction of the half diagonal)'),
+              Param('vignette_softness', 0.55, '', (0.0, 2.0), 'vignette falloff width'),
+              Param('vignette_color', (0.02, 0.02, 0.03, 1.0), '', (None, None), 'vignette colour (default near black)',
+                    keyable=False, type='color'),
+              Param('grain_seed', 0.0, '', (None, None), 'film grain seed'),
+              Param('sharpen_radius', 1.0, 'px', (0.0, None), 'unsharp radius'),
+              Param('sharpen_threshold', 2.0, '', (0.0, 100.0), 'unsharp threshold')],
              'Top-level print/scanner homogenize pass: lifted blacks, rolled-off whites, soft halo, static paper grain, vignette & sharpen.',
              factory=_homogenize_factory)
 def _homogenize_fx(g, img, p, ctx):
@@ -930,13 +1017,14 @@ def _homogenize_fx(g, img, p, ctx):
 
     cur = lookfx._film_grain_fx(g, cur, {
         'intensity': p['grain_intensity'], 'size': p['grain_size'], 'softness': 0.0, 'saturation': 0.0,
-        'shadows': 1.0, 'midtones': 1.0, 'highlights': 1.0, 'seed': 0, 'animated': int(p['grain_animated']),
+        'shadows': 1.0, 'midtones': 1.0, 'highlights': 1.0, 'seed': p['grain_seed'], 'animated': int(p['grain_animated']),
     }, ctx)
     cur = fx._vignette_fx(g, cur, {
-        'amount': p['vignette'], 'radius': 0.55, 'softness': 0.55,
-        'color': (0.02, 0.02, 0.03, 1.0), 'center_x': 0.5, 'center_y': 0.5,
+        'amount': p['vignette'], 'radius': p['vignette_radius'], 'softness': p['vignette_softness'],
+        'color': p['vignette_color'], 'center_x': 0.5, 'center_y': 0.5,
     }, ctx)
-    cur = gradefx._unsharp_fx(g, cur, {'amount': p['sharpen'], 'radius': 1.0, 'threshold': 2.0}, ctx)
+    cur = gradefx._unsharp_fx(g, cur, {'amount': p['sharpen'], 'radius': p['sharpen_radius'],
+                                       'threshold': p['sharpen_threshold']}, ctx)
     return cur
 
 
@@ -1026,6 +1114,22 @@ class TraceSheet:
         return float(self.veil.obj['k2d_z'])
 
 
+def _is_light_ink(color) -> bool:
+    """True for an ink colour whose sRGB luma is above 0.55: multiplying such ink over a backdrop barely shows."""
+    r, g, b, _ = fx.parse_color(color)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.55
+
+
+def _ink_blend(b_mode, mode, icol):
+    """Default blend of the ink group: screen for screen-bleed presets; for single-colour ink multiply, except a LIGHT ink
+    (multiply would make it disappear) which stays normal."""
+    if b_mode == 'screen':
+        return 'screen'
+    if mode == 'single_color':
+        return 'normal' if _is_light_ink(icol) else 'multiply'
+    return 'normal'
+
+
 def _as_layer_list(items):
     if items is None:
         return []
@@ -1047,11 +1151,19 @@ def trace_sheet(name='trace_sheet', z=20, bounds=None, angle=0.0, corner_radius=
                 paper_opacity=None, diffusion=None, bleed=None, paper_color=None, absorption=None,
                 fiber_strength=None, fiber_scale=None, fiber_tex=None, mask_map=None, paper_edge=None,
                 ripple_amount=None, ripple_scale=None, backprint=None, backprint_blur=None,
-                backprint_opacity=None, ink_opacity=None, ink_blend=None, evolution=0.0, parent=None):
+                backprint_opacity=None, ink_opacity=None, ink_blend=None, evolution=0.0, parent=None,
+                paper_blend=None):
     """Build an optical tracing paper sheet (`comp.adjustment_layer` + optional `backprint` + `content` ink group).
 
-    `bounds`: None = full frame, or `(x, y, w, h)` px (`angle`, `corner_radius`, `paper_edge`, `mask_map`).
-    `mode`: `'single_color'` tints `content` uniformly to `ink_color`; `'full_color'` keeps source hues.
+    `bounds`: `(x, y, w, h)` px for a local sheet (`angle`, `corner_radius`, `paper_edge`, `mask_map`); **None = the whole
+    frame**, a full-bleed veil that diffuses everything below it (use a light preset / low `paper_opacity` on bright pictures).
+    `mode`: `'single_color'` tints `content` uniformly to `ink_color` (default: the preset's ink, `#1f3a8a` navy for the default
+    `'soft_ink_bleed'`); `'full_color'` keeps source hues.
+    `ink_blend`: blend of the ink group; default `multiply` for single-colour dark ink, `normal` for a light `ink_color`
+    (multiply would make light ink vanish), `screen` for screen-bleed presets such as `'backlit_white'`.
+    `paper_blend`: `'normal'` (default) | `'multiply'` | `'screen'` | `'overlay'`, how the paper colour meets the backdrop.
+    `paper_edge`: dict with `roughness`, `scale`, `rim_width`, `rim_strength`, `shadow_blur`, `shadow_opacity`, `shadow_dx`,
+    `shadow_dy`, `shadow_color` (the drop-shadow offset / colour can only be set here).
     Multiple `trace_sheet` calls ordered by increasing `z` automatically stack through `comp.adjustment_layer`.
     """
     if mode not in ('single_color', 'full_color'):
@@ -1081,7 +1193,7 @@ def trace_sheet(name='trace_sheet', z=20, bounds=None, angle=0.0, corner_radius=
     if front_layers:
         icol = ink_color if ink_color is not None else p_def.get('ink_color', '#181a1f')
         b_mode = p_def.get('bleed_mode', 'multiply')
-        eff_blend = ink_blend or ('screen' if b_mode == 'screen' else 'multiply' if mode == 'single_color' else 'normal')
+        eff_blend = ink_blend or _ink_blend(b_mode, mode, icol)
         eff_ink_op = float(ink_opacity if ink_opacity is not None else p_def.get('ink_opacity', 0.92))
         ink_effs = []
         if mode == 'single_color':
@@ -1112,6 +1224,8 @@ def trace_sheet(name='trace_sheet', z=20, bounds=None, angle=0.0, corner_radius=
     )
     if 'shadow_color' in edge:
         paper_kw['shadow_color'] = edge['shadow_color']
+    if paper_blend is not None:
+        paper_kw['paper_blend'] = paper_blend
     for arg_name, val in (('paper_opacity', paper_opacity), ('diffusion', diffusion), ('paper_color', paper_color),
                           ('absorption', absorption), ('fiber_strength', fiber_strength),
                           ('fiber_scale', fiber_scale), ('ripple_amount', ripple_amount), ('ripple_scale', ripple_scale)):
@@ -1124,9 +1238,14 @@ def trace_sheet(name='trace_sheet', z=20, bounds=None, angle=0.0, corner_radius=
 
 def trace_layer(target_or_path, rect=None, z=1, name=None, mode='single_color', extract=None,
                 ink_color=None, preset='soft_ink_bleed', scale='auto', opacity=1.0,
-                blend=None, bleed=None, extract_kw=None, bleed_kw=None):
+                blend=None, bleed=None, extract_kw=None, bleed_kw=None, tint=None):
     """Apply optical paper ink extraction + bleed to an existing layer/group or create an image layer first.
 
+    Defaults repaint the layer: `mode='single_color'` flattens EVERY colour of the layer to one ink (`fx.duotone(ink, ink)`),
+    the ink is the preset's (`#1f3a8a` navy for the default `'soft_ink_bleed'`, `#181a1f` for `'clean_vellum'`) unless
+    `ink_color` is given, and a layer it creates is blended `multiply` (normal for a light ink).  To keep the layer's own colours
+    pass `tint=False` (or `mode='full_color'`): only the bleed is added, and a created layer is blended `normal`.
+    `tint=None` (default) means `tint = (mode == 'single_color')`.  `blend` overrides the blend of a layer created here.
     Returns the `fx.Handle` of the added `ink_bleed` effect on the layer.
     """
     if mode not in ('single_color', 'full_color'):
@@ -1134,6 +1253,7 @@ def trace_layer(target_or_path, rect=None, z=1, name=None, mode='single_color', 
     p_def = dict(STYLE_PRESETS[_resolve_preset_name(preset)]) if preset is not None else {}
     icol = ink_color if ink_color is not None else p_def.get('ink_color', '#181a1f')
     b_mode = p_def.get('bleed_mode', 'multiply')
+    do_tint = (mode == 'single_color') if tint is None else bool(tint)
 
     if isinstance(target_or_path, (core.Layer, core.Group)):
         layer = target_or_path
@@ -1142,7 +1262,7 @@ def trace_layer(target_or_path, rect=None, z=1, name=None, mode='single_color', 
         if rect is None:
             rect = (0, 0, sc.render.resolution_x, sc.render.resolution_y)
         src_kw = dict(array=target_or_path) if hasattr(target_or_path, 'dtype') else dict(path=target_or_path)
-        eff_blend = blend or ('screen' if b_mode == 'screen' else 'multiply' if mode == 'single_color' else 'normal')
+        eff_blend = blend or _ink_blend(b_mode, 'single_color' if do_tint else 'full_color', icol)
         layer = core.image_layer(name or 'TraceLayer', rect=rect, z=z, opacity=opacity, blend=eff_blend, **src_kw)
 
     effs = []
@@ -1151,7 +1271,7 @@ def trace_layer(target_or_path, rect=None, z=1, name=None, mode='single_color', 
         ex_kw = dict(mode=ex_mode, ink_color=icol, keep_color=(mode == 'full_color'), scale=scale)
         ex_kw.update(extract_kw or {})
         effs.append(fx.ink_extract(**ex_kw))
-    elif mode == 'single_color':
+    elif do_tint:
         effs.append(fx.duotone(icol, icol))
 
     bl_kw = dict(preset=preset, scale=scale, bleed_mode=b_mode)
@@ -1181,9 +1301,23 @@ def holographic_hud(name='hud', z=20, bounds=None, angle=0.0, corner_radius=0.0,
                     diffusion=None, bleed=None, fiber_strength=None,
                     under_opacity=0.45, under_blur=7.0, ghost_opacity=0.38, ghost_blur=3.8,
                     accent_opacity=0.88, glow_opacity=0.92, backprint=None,
-                    paper_edge=None, evolution=0.0, parent=None):
+                    paper_edge=None, evolution=0.0, parent=None,
+                    paper_color=None, absorption=None, fiber_scale=None, paper_blend=None,
+                    ink_opacity=None, ink_blend=None, tint_planes=True, under_color=None, ghost_color=None,
+                    under_blend='multiply', ghost_blend='multiply', accent_blend='multiply', glow_blend='screen',
+                    accent_bleed=None, glow_bleed=None):
     """Multi-depth vellum holographic HUD assembly (`under_content` -> `ghost_content` -> paper veil -> bled surface
     `ink_content` + rust `accent_content` + backlit screen `glow_content`). Compatible with `layout` layers.
+
+    Defaults are the original warm-vellum look: paper `#c7cac4` at 0.66 opacity (`paper_opacity`, `paper_color`,
+    `absorption`, `fiber_scale`, `fiber_strength`, `paper_blend` are passed to the sheet), charcoal ink `#272b28`, terracotta
+    accent `#b65032`, pale glow `#eef2ed`.  Pass `ink_color` / `accent_color` / `glow_color` / `paper_color` taken from the
+    picture; on a bright picture also lower `paper_opacity` and use `preset='airy_veil'`.
+    `tint_planes=False` keeps the source colours of the under / ghost planes and the accent / glow planes (otherwise each
+    plane is flattened to one colour: `under_color` / `ghost_color` default to `ink_color`).  `under_blend`, `ghost_blend`,
+    `accent_blend`, `glow_blend` set the plane blend modes; `ink_opacity` / `ink_blend` the front ink group;
+    `accent_bleed` / `glow_bleed` are dicts of `fx.ink_bleed` parameters merged over the plane's defaults
+    (`bleed_radius=3.5 ... ` / `bleed_radius=6.0 ...`).
     """
     edge = dict(paper_edge or {})
     clip_kw = None if bounds is None else dict(
@@ -1193,27 +1327,32 @@ def holographic_hud(name='hud', z=20, bounds=None, angle=0.0, corner_radius=0.0,
         evolution=float(evolution), scale=scale,
     )
 
-    u_effs = [fx.duotone(ink_color, ink_color)] + ([fx.blur(float(under_blur), float(under_blur))] if under_blur > 0 else [])
-    g_effs = [fx.duotone(ink_color, ink_color)] + ([fx.blur(float(ghost_blur), float(ghost_blur))] if ghost_blur > 0 else [])
-    under_grp = _hud_plane(f'{name}.under', under_content, float(z) - 1.5, under_opacity, 'multiply', u_effs, clip_kw, parent)
-    ghost_grp = _hud_plane(f'{name}.ghost', ghost_content, float(z) - 0.6, ghost_opacity, 'multiply', g_effs, clip_kw, parent)
+    ucol = under_color if under_color is not None else ink_color
+    gcol = ghost_color if ghost_color is not None else ink_color
+    u_effs = ([fx.duotone(ucol, ucol)] if tint_planes else []) + ([fx.blur(float(under_blur), float(under_blur))] if under_blur > 0 else [])
+    g_effs = ([fx.duotone(gcol, gcol)] if tint_planes else []) + ([fx.blur(float(ghost_blur), float(ghost_blur))] if ghost_blur > 0 else [])
+    under_grp = _hud_plane(f'{name}.under', under_content, float(z) - 1.5, under_opacity, under_blend, u_effs, clip_kw, parent)
+    ghost_grp = _hud_plane(f'{name}.ghost', ghost_content, float(z) - 0.6, ghost_opacity, ghost_blend, g_effs, clip_kw, parent)
 
     # Create z > z surface planes BEFORE trace_sheet so comp.adjustment_layer(z) does not capture accent/glow items.
-    a_effs = [fx.duotone(accent_color, accent_color),
-              fx.ink_bleed(preset=preset, scale=scale, bleed_radius=3.5, bleed_spread=1.0,
-                           bleed_opacity=0.58, ink_blur=0.55, wicking=1.2, bleed_mode='multiply')]
-    gl_effs = [fx.duotone(glow_color, glow_color),
-               fx.ink_bleed(preset='backlit_white', scale=scale, bleed_radius=6.0, bleed_spread=1.2,
-                            bleed_opacity=0.72, ink_blur=0.5, wicking=0.8, bleed_mode='screen')]
-    accent_grp = _hud_plane(f'{name}.accent', accent_content, float(z) + 0.2, accent_opacity, 'multiply', a_effs, clip_kw, parent)
-    glow_grp = _hud_plane(f'{name}.glow', glow_content, float(z) + 0.3, glow_opacity, 'screen', gl_effs, clip_kw, parent)
+    a_bleed = dict(preset=preset, scale=scale, bleed_radius=3.5, bleed_spread=1.0,
+                   bleed_opacity=0.58, ink_blur=0.55, wicking=1.2, bleed_mode='multiply')
+    a_bleed.update(accent_bleed or {})
+    g_bleed = dict(preset='backlit_white', scale=scale, bleed_radius=6.0, bleed_spread=1.2,
+                   bleed_opacity=0.72, ink_blur=0.5, wicking=0.8, bleed_mode='screen')
+    g_bleed.update(glow_bleed or {})
+    a_effs = ([fx.duotone(accent_color, accent_color)] if tint_planes else []) + [fx.ink_bleed(**a_bleed)]
+    gl_effs = ([fx.duotone(glow_color, glow_color)] if tint_planes else []) + [fx.ink_bleed(**g_bleed)]
+    accent_grp = _hud_plane(f'{name}.accent', accent_content, float(z) + 0.2, accent_opacity, accent_blend, a_effs, clip_kw, parent)
+    glow_grp = _hud_plane(f'{name}.glow', glow_content, float(z) + 0.3, glow_opacity, glow_blend, gl_effs, clip_kw, parent)
 
     sheet = trace_sheet(
         name=name, z=z, bounds=bounds, angle=angle, corner_radius=corner_radius,
         content=ink_content, mode='single_color', ink_color=ink_color, preset=preset,
         scale=scale, paper_opacity=paper_opacity, diffusion=diffusion, bleed=bleed,
         fiber_strength=fiber_strength, backprint=backprint, paper_edge=paper_edge,
-        evolution=evolution, parent=parent,
+        evolution=evolution, parent=parent, paper_color=paper_color, absorption=absorption,
+        fiber_scale=fiber_scale, paper_blend=paper_blend, ink_opacity=ink_opacity, ink_blend=ink_blend,
     )
     sheet.under = under_grp
     sheet.ghost = ghost_grp

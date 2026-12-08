@@ -42,6 +42,7 @@ import math
 import bpy
 
 from . import core, fx
+from .distortfx import _frame_size
 from .fx import Param, _choice, _group_node, _is_num, _premul, _screen_xy, _straight
 
 __all__ = ['four_color_gradient_layer', 'key_four_color_gradient', 'cell_pattern_layer', 'key_cell_pattern',
@@ -54,15 +55,37 @@ LAYER_FUNCTIONS = ('four_color_gradient_layer', 'cell_pattern_layer')
 _EPS = 1e-6
 
 
-def _add_light(g, img, light):
+_LIGHT_OPS = ('add', 'screen')
+
+
+def _add_light(g, img, light, operation='add'):
     """Premultiplied 'plus' of a light picture (r, g, b sockets, >= 0) onto `img`: rgb = min(o + l, alpha_out),
-    alpha_out = a + la (1 - a), la = clamp(max(l.rgb)). The light shows where the layer is transparent too."""
+    alpha_out = a + la (1 - a), la = clamp(max(l.rgb)). The light shows where the layer is transparent too.
+    operation 'screen': rgb = min(o + l' - o l', alpha_out) with l' = clamp(l): a bright sky is not pushed to white as fast."""
     m = fx._M(g)
     r, gg, b, a = g.split_color(img)
     la = g.clamp01(g.op('MAXIMUM', g.op('MAXIMUM', light[0], light[1]), light[2]))
     ao = g.op('SUBTRACT', g.op('ADD', a, la), g.op('MULTIPLY', a, la))
+    if operation == 'screen':
+        out = []
+        for c, lc in zip((r, gg, b), light):
+            lc = g.clamp01(lc)
+            out.append(m('MINIMUM', g.op('SUBTRACT', g.op('ADD', c, lc), g.op('MULTIPLY', c, lc)), ao))
+        return g.join_color(*out, ao)
     out = [m('MINIMUM', g.op('ADD', c, lc), ao) for c, lc in zip((r, gg, b), light)]
     return g.join_color(*out, ao)
+
+
+def _norm_op(v):
+    return fx._choice('operation', _LIGHT_OPS)(v)
+
+
+def _frame_centre(center):
+    """`center` None = the middle of the current scene's frame; a given (x, y) is used as is."""
+    if center is None:
+        W, H = _frame_size()
+        return W / 2.0, H / 2.0
+    return float(center[0]), float(center[1])
 
 
 def _vec_to_tree(g, x, y):
@@ -131,12 +154,13 @@ _WARM = (1.0, 0.80, 0.55)
 _COOL = (0.60, 0.80, 1.0)
 
 
-def _rays_factory(center=(960.0, 540.0), intensity=1.0, length=0.4, threshold=0.5, softness=0.1, warmth=0.0, color=(1, 1, 1, 1),
-                  rays_only=0, quality='high', **kw):
+def _rays_factory(center=None, intensity=1.0, length=0.4, threshold=0.5, softness=0.1, warmth=0.0, color=(1, 1, 1, 1),
+                  rays_only=0, quality='high', operation='add', **kw):
     if kw:
         raise ValueError(f'fx.light_rays has no parameter(s) {sorted(kw)}')
-    return dict(center_x=center[0], center_y=center[1], intensity=intensity, length=length, threshold=threshold,
-                softness=softness, warmth=warmth, color=color, rays_only=rays_only, quality=quality)
+    cx, cy = _frame_centre(center)
+    return dict(center_x=cx, center_y=cy, intensity=intensity, length=length, threshold=threshold,
+                softness=softness, warmth=warmth, color=color, rays_only=rays_only, quality=quality, operation=operation)
 
 
 def _tint(g, warmth, color, i):
@@ -159,11 +183,13 @@ def _tint(g, warmth, color, i):
               Param('rays_only', 0, '', (0, 1), '1 = output the rays alone (CC Transfer Mode None / Resolve "Rays only")',
                     keyable=False, type='int'),
               Param('quality', 'high', '', (None, None), "Glare Quality: 'low', 'medium', 'high'", keyable=False, type='data',
-                    normalize=_choice('quality', _QUALITY))],
+                    normalize=_choice('quality', _QUALITY)),
+              Param('operation', 'add', '', (None, None), "how the rays go onto the layer: 'add' (plus, default) or 'screen' "
+                    "(o + r - o r, gentler on a bright layer)", keyable=False, type='data', normalize=_norm_op)],
              'AE CC Light Rays, Fusion Rays, Resolve Light Rays. CompositorNodeGlare Type "Sun Beams" on the premultiplied layer: '
              'Threshold = threshold, Smoothness = softness, Size = length, Sun Position = (center_x / W, 1 - center_y / H), '
              'Strength 1; rays = Glare output x intensity x tint (color x warmth lerp); out = layer PLUS rays (premultiplied, '
-             'rgb <= alpha, alpha = a + ra (1 - a), ra = max channel of the rays). fx.light_rays(center=(x, y), ...).',
+             'rgb <= alpha, alpha = a + ra (1 - a), ra = max channel of the rays). fx.light_rays(center=(x, y), ...); center None (default) = the frame centre at the time of the call. operation="screen" screens them on.',
              factory=_rays_factory)
 def _light_rays_fx(g, img, p, ctx):
     m = fx._M(g)
@@ -182,7 +208,7 @@ def _light_rays_fx(g, img, p, ctx):
     if p['rays_only']:
         la = g.clamp01(g.op('MAXIMUM', g.op('MAXIMUM', rays[0], rays[1]), rays[2]))
         return g.join_color(*(m('MINIMUM', c, la) for c in rays), la)
-    return _add_light(g, img, rays)
+    return _add_light(g, img, rays, p['operation'])
 
 
 # =================================================================================================== lens flare
@@ -215,13 +241,15 @@ _FLARE_ALIASES = {'50_300mm_zoom': 'zoom', '50_300mm': 'zoom', '35mm_prime': 'pr
                   '105mm_prime': 'prime105', '105mm': 'prime105'}
 
 
-def _flare_factory(center=(960.0, 540.0), brightness=1.0, type='zoom', blend_with_original=0.0, halo=1.0, ring=1.0, ghosts=1.0,
-                   streaks=1.0, flare_only=0, **kw):                                  # noqa: A002 - AE's parameter name
+def _flare_factory(center=None, brightness=1.0, type='zoom', blend_with_original=0.0, halo=1.0, ring=1.0, ghosts=1.0,
+                   streaks=1.0, flare_only=0, tint=(1, 1, 1, 1), saturation=1.0, operation='add',
+                   **kw):                                  # noqa: A002 - AE's parameter name
     if kw:
         raise ValueError(f'fx.lens_flare has no parameter(s) {sorted(kw)}')
-    return dict(center_x=center[0], center_y=center[1], brightness=brightness, type=type,
+    cx, cy = _frame_centre(center)
+    return dict(center_x=cx, center_y=cy, brightness=brightness, type=type,
                 blend_with_original=blend_with_original, halo=halo, ring=ring, ghosts=ghosts, streaks=streaks,
-                flare_only=flare_only)
+                flare_only=flare_only, tint=tint, saturation=saturation, operation=operation)
 
 
 @fx.register('lens_flare', 'comp',
@@ -236,13 +264,22 @@ def _flare_factory(center=(960.0, 540.0), brightness=1.0, type='zoom', blend_wit
               Param('ring', 1.0, '', (0.0, None), 'gain on the ring (only zoom has one)'),
               Param('ghosts', 1.0, '', (0.0, None), 'gain on the ghost discs (Glare Ghosts)'),
               Param('streaks', 1.0, '', (0.0, None), 'gain on the star (Glare Streaks)'),
-              Param('flare_only', 0, '', (0, 1), '1 = output the flare alone (on transparent)', keyable=False, type='int')],
+              Param('flare_only', 0, '', (0, 1), '1 = output the flare alone (on transparent)', keyable=False, type='int'),
+              Param('tint', (1.0, 1.0, 1.0, 1.0), '', (None, None), 'colour multiplied onto the whole flare, static (white = '
+                    'the preset colours). Pick it from the picture: a pale blue for a bright sky, a warm cream for a dark one',
+                    keyable=False, type='color'),
+              Param('saturation', 1.0, '', (0.0, 4.0), 'colour saturation of the flare light about its luma: 1 = the preset, '
+                    '0 = grey / white light, > 1 = more colourful (applied before tint)'),
+              Param('operation', 'add', '', (None, None), "how the flare goes onto the layer: 'add' (plus, default) or 'screen' "
+                    "(o + f - o f with f clamped to 1; a bright sky is not blown out as fast)", keyable=False, type='data',
+                    normalize=_norm_op)],
              'AE Lens Flare / Resolve Lens Flare, look-alike from native nodes. Built per pixel from Math nodes at distance d from '
              'the centre (D = frame diagonal): core exp(-(d / (c D))^2), halo 1 / (1 + (d / (h D))^2), ring exp(-((d - R D) / (w D))^2), '
              'crisp ghost discs at frame centre + t (centre - frame centre) for the preset t list; a soft disc (radius ghost_size D) through CompositorNodeGlare "Ghosts" (copies scaled about the frame centre, '
              'so the discs line up on the axis centre -> frame centre and beyond, colour modulation on); the core through Glare '
              '"Streaks" (preset count / angle / fade). Light = brightness (1 - blend_with_original) x sum(gain x tint x element), '
-             'added onto the layer (premultiplied plus). Presets in genfx.FLARE_TYPES (look guesses).',
+             'added onto the layer (premultiplied plus, or screen with operation=\'screen\'); light = lerp(luma, light, saturation) x tint. '
+             'center None (default) = the frame centre when the effect is made. Presets in genfx.FLARE_TYPES (look guesses).',
              factory=_flare_factory)
 def _lens_flare_fx(g, img, p, ctx):
     m = fx._M(g)
@@ -298,17 +335,24 @@ def _lens_flare_fx(g, img, p, ctx):
         kk = m('MULTIPLY', pr['streak_gain'], p['streaks'])
         for i in range(3):
             light[i] = m('ADD', light[i], m('MULTIPLY', sc_[i], kk))
+    sat = p['saturation']
+    if not (_is_num(sat) and sat == 1):                   # about the Rec.709 luma of the light
+        lum = fx._luma(m, light[0], light[1], light[2])
+        light = [m('ADD', lum, m('MULTIPLY', m('SUBTRACT', c, lum), sat)) for c in light]
+    tint = p['tint']
+    if any(abs(t - 1.0) > 1e-9 for t in tint[:3]):
+        light = [m('MULTIPLY', c, t) for c, t in zip(light, tint[:3])]
     light = [g.op('MAXIMUM', m('MULTIPLY', c, gain), 0.0) for c in light]
     if p['flare_only']:
         la = g.clamp01(g.op('MAXIMUM', g.op('MAXIMUM', light[0], light[1]), light[2]))
         return g.join_color(*(m('MINIMUM', c, la) for c in light), la)
-    return _add_light(g, img, light)
+    return _add_light(g, img, light, p['operation'])
 
 
 # =================================================================================================== 4-color gradient layer
 
 FOUR_COLOR_GROUP = 'blender2dkits.four_color_gradient'
-_FOUR_VERSION = 1
+_FOUR_VERSION = 2
 FOUR_COLOR_BLEND_K = 200.0
 """AE Blend -> inverse-distance exponent: p = FOUR_COLOR_BLEND_K / Blend (Blend 100 -> p = 2, Shepard's classic; larger
 Blend = smoother, smaller = sharper, Voronoi-like regions). A guess by eye: AE does not publish its blend formula."""
@@ -330,8 +374,11 @@ def ensure_four_color_group():
         fx._input_socket(ng, f'P{i} Y', 'NodeSocketFloat', 0.0, f'point {i} y, frame px (down)')
     for i in range(1, 5):
         fx._input_socket(ng, f'Color {i}', 'NodeSocketColor', (1.0, 1.0, 1.0, 1.0), f'colour {i}, sRGB code values')
+    for i in range(1, 5):
+        fx._input_socket(ng, f'Alpha {i}', 'NodeSocketFloat', 1.0, f'alpha of colour {i} (the colour is weighted by it too)')
     fx._input_socket(ng, 'Blend', 'NodeSocketFloat', 100.0, 'AE Blend: exponent p = 200 / Blend')
     ng.interface.new_socket('Color', in_out='OUTPUT', socket_type='NodeSocketColor')
+    ng.interface.new_socket('Alpha', in_out='OUTPUT', socket_type='NodeSocketFloat')
     g = core.Graph(ng)
     gi = g.node('NodeGroupInput')
     go = g.node('NodeGroupOutput')
@@ -347,16 +394,21 @@ def ensure_four_color_group():
     ws = [g.op('POWER', g.op('DIVIDE', num, g.op('ADD', di, _FC_EPS)), pexp) for di in ds]      # nearest point: weight 1
     tot = g.op('ADD', g.op('ADD', ws[0], ws[1]), g.op('ADD', ws[2], ws[3]))
     chans = [0.0, 0.0, 0.0]
+    wsum = 0.0                                              # sum(w_i a_i): the colour is weighted by alpha too
     for i, w in enumerate(ws):
         sep = g.node('ShaderNodeSeparateColor')
         g.tree.links.new(gi.outputs[f'Color {i + 1}'], sep.inputs[0])
+        wa = g.op('MULTIPLY', w, gi.outputs[f'Alpha {i + 1}'])
+        wsum = wa if i == 0 else g.op('ADD', wsum, wa)
         for c in range(3):
-            t = g.op('MULTIPLY', sep.outputs[c], w)
+            t = g.op('MULTIPLY', sep.outputs[c], wa)
             chans[c] = t if i == 0 else g.op('ADD', chans[c], t)
     comb = g.node('ShaderNodeCombineColor')
+    den = g.op('MAXIMUM', wsum, 1e-6)
     for c in range(3):
-        g.tree.links.new(g.op('DIVIDE', chans[c], tot), comb.inputs[c])
+        g.tree.links.new(g.op('DIVIDE', chans[c], den), comb.inputs[c])
     g.tree.links.new(comb.outputs[0], go.inputs['Color'])
+    g.tree.links.new(g.op('DIVIDE', wsum, tot), go.inputs['Alpha'])
     g.arrange()
     return ng
 
@@ -380,7 +432,9 @@ def four_color_gradient_layer(name, rect, points=None, colors=None, blend_amount
     `blender2dkits.four_color_gradient` at every pixel.
 
     points = four (x, y) frame px (AE Point 1..4; default 10 % in from the rect corners: top-left, top-right, bottom-left,
-    bottom-right); colors = four colours (AE Color 1..4, default AE's yellow, green, magenta, blue); blend_amount = AE Blend
+    bottom-right); colors = four colours (AE Color 1..4, default AE's yellow, green, magenta, blue; an RGBA / 'rgba()' /
+    '#rrggbbaa' colour carries its alpha: the layer alpha = sum(w_i a_i) / sum(w_i), the colour is weighted by w_i a_i, so a
+    gradient can fade to transparent); blend_amount = AE Blend
     (exponent p = FOUR_COLOR_BLEND_K / blend_amount = 200 / blend_amount, a guess; `blend` stays the kit's CSS blend mode). Colour = sum(w_i C_i) / sum(w_i), w_i = (dmin / d_i)^p
     (inverse-distance weights, sRGB code values). AE Jitter is not built (add `fx.noise` at a tiny amount for dither);
     Opacity / Blending Mode = the layer's `opacity` / `blend` (CSS names). Keyable: `key_four_color_gradient`."""
@@ -400,8 +454,9 @@ def four_color_gradient_layer(name, rect, points=None, colors=None, blend_amount
         for i, (q, c) in enumerate(zip(pts, cols), 1):
             n.inputs[f'P{i} X'].default_value, n.inputs[f'P{i} Y'].default_value = q
             n.inputs[f'Color {i}'].default_value = (c[0], c[1], c[2], 1.0)
+            n.inputs[f'Alpha {i}'].default_value = float(c[3])
         n.inputs['Blend'].default_value = float(blend_amount)
-        return n.outputs['Color'], 1.0
+        return n.outputs['Color'], (n.outputs['Alpha'] if any(c[3] < 1.0 for c in cols) else 1.0)
 
     src = {'builder': 'genfx.four_color_gradient_layer', 'points': [list(q) for q in pts],
            'colors': [list(c) for c in cols], 'blend_amount': float(blend_amount)}
@@ -427,6 +482,7 @@ def key_four_color_gradient(layer, frame=None, points=None, colors=None, blend_a
         if c is not None:
             cc = fx.parse_color(c)
             core.key(node.inputs[f'Color {i}'], 'default_value', (cc[0], cc[1], cc[2], 1.0), frame, interpolation, curve)
+            core.key(node.inputs[f'Alpha {i}'], 'default_value', float(cc[3]), frame, interpolation, curve)
     if blend_amount is not None:
         core.key(node.inputs['Blend'], 'default_value', float(blend_amount), frame, interpolation, curve)
     if opacity is not None:
@@ -437,7 +493,7 @@ def key_four_color_gradient(layer, frame=None, points=None, colors=None, blend_a
 # =================================================================================================== cell pattern layer
 
 CELL_GROUP = 'blender2dkits.cell_pattern'
-_CELL_VERSION = 1
+_CELL_VERSION = 2
 CELL_TYPES = ('bubbles', 'crystals', 'plates', 'crystallize', 'pillow', 'tubular')
 """Cell shapes (index = the group's Type input). Look guesses of AE's patterns from two Voronoi Texture nodes (4D):
 bubbles  1 - (F1 / 0.7)^2, F1 = 4D distance to the nearest point (bright domes that grow and shrink with evolution)
@@ -458,9 +514,10 @@ _CELL_INPUTS = (  # name, default, doc
     ('Disperse', 1.0, 'AE Disperse (0 = a square grid, 1 = fully random; Voronoi Randomness, clamped to 1)'),
     ('Evolution', 0.0, 'AE Evolution, degrees (360 = one W unit of the 4D Voronoi)'), ('Seed', 0.0, 'random seed (W offset 10 per seed)'),
     ('Contrast', 100.0, 'AE Contrast (100 = unchanged)'), ('Invert', 0.0, '1 = AE Invert'),
-    ('Overflow', 0.0, 'AE Overflow: 0 clip, 1 soft clamp, 2 wrap back'))
+    ('Overflow', 0.0, 'AE Overflow: 0 clip, 1 soft clamp, 2 wrap back'),
+    ('Seam', 1.0, 'seam width factor of crystals / plates / pillow / tubular (1 = the built-in 0.3 / 0.04 / 0.25 / 0.12 of a cell)'))
 _CELL_KEYS = {'size': 'Size', 'disperse': 'Disperse', 'evolution': 'Evolution', 'seed': 'Seed', 'contrast': 'Contrast',
-              'invert': 'Invert'}
+              'invert': 'Invert', 'seam': 'Seam'}
 
 
 def ensure_cell_group():
@@ -501,10 +558,12 @@ def ensure_cell_group():
     e = edge.outputs['Distance']
     sq = lambda a: g.op('MULTIPLY', a, a)
     bub = g.clamp01(g.op('SUBTRACT', 1.0, sq(g.op('DIVIDE', f1.outputs['Distance'], 0.7))))
-    cry = g.clamp01(g.op('DIVIDE', e, 0.3))
-    pla = g.op('MULTIPLY', r, g.clamp01(g.op('DIVIDE', e, 0.04)))
-    pil = g.op('SQRT', g.clamp01(g.op('DIVIDE', e, 0.25)))
-    tub = g.op('SQRT', g.op('SUBTRACT', 1.0, sq(g.clamp01(g.op('DIVIDE', e, 0.12)))))
+    seam = g.op('MAXIMUM', I['Seam'], 1e-3)
+    sw = lambda w: g.op('MULTIPLY', seam, w)
+    cry = g.clamp01(g.op('DIVIDE', e, sw(0.3)))
+    pla = g.op('MULTIPLY', r, g.clamp01(g.op('DIVIDE', e, sw(0.04))))
+    pil = g.op('SQRT', g.clamp01(g.op('DIVIDE', e, sw(0.25))))
+    tub = g.op('SQRT', g.op('SUBTRACT', 1.0, sq(g.clamp01(g.op('DIVIDE', e, sw(0.12))))))
     vals = (bub, cry, pla, r, pil, tub)
 
     def pick(index, options):
@@ -536,7 +595,7 @@ def ensure_cell_group():
 
 def cell_pattern_layer(name, rect, cell_type='bubbles', size=60.0, disperse=1.0, contrast=100.0, overflow='clip', invert=False,
                        offset=None, evolution=0.0, seed=0, colors=None, z=1, opacity=1.0, blend='normal', effects=None,
-                       collection=None, blur=None, soft=None, pixelate=None):
+                       collection=None, blur=None, soft=None, pixelate=None, seam=1.0):
     """AE Cell Pattern as a layer: a plane `rect=(x, y, w, h)` px whose material evaluates the node group
     `blender2dkits.cell_pattern` (two 4D Voronoi Texture nodes: F1 and distance to edge) at every pixel.
 
@@ -546,6 +605,7 @@ def cell_pattern_layer(name, rect, cell_type='bubbles', size=60.0, disperse=1.0,
     invert; offset = (x, y) frame px of the pattern origin (default the rect centre); evolution degrees (4D W = evolution /
     360: key it linearly for continuous motion; cells drift, grow and shrink); seed; colors = (dark, light) maps 0 -> dark,
     1 -> light (default black -> white). Value = overflow((v' - 0.5) * contrast / 100 + 0.5), v' = v (inverted when invert).
+    seam = width factor of the seams (crystals / plates / pillow / tubular; 1 = built in, 0.3 = hair-thin, 3 = broad; keyable).
     Keyable: `key_cell_pattern`. readback reports kind 'cell_pattern'."""
     ct = _choice('cell_type', CELL_TYPES, _CELL_ALIASES)(cell_type)
     ov = _choice('overflow', OVERFLOW, _OVERFLOW_ALIASES)(overflow)
@@ -553,12 +613,14 @@ def cell_pattern_layer(name, rect, cell_type='bubbles', size=60.0, disperse=1.0,
     ox, oy = (x + w / 2, y + h / 2) if offset is None else (float(offset[0]), float(offset[1]))
     vals = {'Type': float(CELL_TYPES.index(ct)), 'Size': size, 'Offset X': ox, 'Offset Y': oy, 'Disperse': disperse,
             'Evolution': evolution, 'Seed': seed, 'Contrast': contrast, 'Invert': 1.0 if invert else 0.0,
-            'Overflow': float(OVERFLOW.index(ov))}
+            'Overflow': float(OVERFLOW.index(ov)), 'Seam': seam}
     for k, v in vals.items():
         if not math.isfinite(float(v)):
             raise ValueError(f'cell_pattern_layer: {k} must be finite')
     if float(size) <= 0:
         raise ValueError('size must be > 0 px')
+    if float(seam) <= 0:
+        raise ValueError('seam must be > 0')
     dark, light = ((0, 0, 0), (1, 1, 1)) if colors is None else colors
     dark, light = fx.parse_color(dark), fx.parse_color(light)
 
@@ -583,19 +645,20 @@ def cell_pattern_layer(name, rect, cell_type='bubbles', size=60.0, disperse=1.0,
 
     src = {'builder': 'genfx.cell_pattern_layer', 'cell_type': ct, 'size': float(size), 'disperse': float(disperse),
            'contrast': float(contrast), 'overflow': ov, 'invert': bool(invert), 'offset': [ox, oy],
-           'evolution': float(evolution), 'seed': float(seed), 'colors': None if colors is None else [list(dark), list(light)]}
+           'evolution': float(evolution), 'seed': float(seed), 'colors': None if colors is None else [list(dark), list(light)],
+           'seam': float(seam)}
     return core.shader_layer(name, rect, build, z=z, opacity=opacity, blend=blend, effects=effects, collection=collection,
                              blur=blur, soft=soft, pixelate=pixelate, kind='cell_pattern', source=src)
 
 
 def key_cell_pattern(layer, frame=None, size=None, disperse=None, contrast=None, evolution=None, offset=None, seed=None,
-                     invert=None, opacity=None, interpolation=None, curve=None):
+                     invert=None, opacity=None, interpolation=None, curve=None, seam=None):
     """Keyframe a cell_pattern_layer at `frame` (by keyword); only the given values are keyed (hard cut by default; use
     curve='linear' for a steady evolution). offset = (x, y) frame px."""
     core._need_frame('key_cell_pattern', frame)
     core._resolve_interp('key_cell_pattern', interpolation, curve)
     node = _group_node(layer, 'Cell Pattern', 'cell_pattern_layer')
-    given = dict(size=size, disperse=disperse, contrast=contrast, evolution=evolution, seed=seed, invert=invert)
+    given = dict(size=size, disperse=disperse, contrast=contrast, evolution=evolution, seed=seed, invert=invert, seam=seam)
     socks = {_CELL_KEYS[k]: float(v) for k, v in given.items() if v is not None}
     if offset is not None:
         socks['Offset X'], socks['Offset Y'] = float(offset[0]), float(offset[1])

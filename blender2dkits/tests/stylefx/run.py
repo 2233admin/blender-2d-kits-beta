@@ -507,6 +507,109 @@ rmosh_direct = core.pixels(OUT / "mosh_grp_direct" / "F0001.png").astype(float)
 check(float(np.abs(rmosh_direct - rmosh).max()) <= 1.0,
       f"standalone CompositorNodeGroup photomosh matches fx.photomosh (max diff {float(np.abs(rmosh_direct - rmosh).max()):.2f})")
 
+# ---------------------------------------------------------------- decoupling parameters (colours, modes, scale)
+print("== stylefx colour / mode / scale parameters")
+
+# find_edges: line_color / paper_color
+r = r1([fx.find_edges(line_color="#0000ff", paper_color="#ffff00")], "fe_col", src="halves.png")
+flat = r[8:-8, 20]
+seam = max(float(np.abs(r[8:-8, 127] - [0, 0, 255]).max()), float(np.abs(r[8:-8, 128] - [0, 0, 255]).max()))
+check(float(np.abs(flat - [255, 255, 0]).max()) <= 1 and seam <= 2,
+      f"find_edges line_color blue / paper_color yellow: flat = paper {flat[0].tolist()}, seam = line (diff {seam:.1f})")
+r = r1([fx.find_edges(line_color="#ffffff", paper_color=(0, 0, 0, 0))], "fe_transp", src="halves.png")
+check(float(r[8:-8, 20].max()) <= 1 and float(r[8:-8, 127].min()) >= 253,
+      f"find_edges paper alpha 0: flat areas transparent (max {float(r[8:-8, 20].max()):.0f}), seam white ({float(r[8:-8, 127].min()):.0f})")
+
+# scanlines: mode, colour, scale
+rl = r1([fx.scanlines(8.0, 1.0, waveform="square", mode="lighten")], "scan_light", src="gray.png")[..., 0].astype(float)
+vals = rl[:, 10:-10].mean(axis=1)
+check(vals.min() >= 199 and vals.max() >= 254 and np.all((np.abs(vals - 200) < 1.5) | (vals > 254)),
+      f"scanlines mode 'lighten', depth 1: troughs go to white, peaks stay 200 ({vals.min():.0f}..{vals.max():.0f})")
+rr = r1([fx.scanlines(8.0, 1.0, waveform="square", color="#ff0000")], "scan_red", src="gray.png")
+row = rr[:, 20]
+tr_ = row[(row[:, 0] > 250)]
+check(len(tr_) >= 60 and float(tr_[:, 1:].max()) <= 2 and float(np.abs(row[row[:, 0] < 250] - 200).max()) <= 1,
+      f"scanlines colour red: the troughs are pure red ({len(tr_)} of {len(row)} rows), the rest stays 200")
+ra = r1([fx.scanlines(4.0, 0.5, scale=2.0)], "scan_sc2", src="gray.png")
+rb_ = r1([fx.scanlines(8.0, 0.5)], "scan_sc1", src="gray.png")
+check(float(np.abs(ra - rb_).max()) <= 1, f"scanlines period 4 x scale 2 = period 8 (max diff {float(np.abs(ra - rb_).max()):.1f})")
+core.new_scene("auto_scale_probe", 1, 1, width=W, height=H, fps=FPS)
+for e_, nm_ in ((fx.scanlines(scale="auto"), "scanlines"), (fx.edge_hollow(scale="auto"), "edge_hollow"),
+                (fx.ionization(scale="auto"), "ionization"), (fx.photomosh(scale="auto"), "photomosh")):
+    check(abs(e_.params["scale"] - max(W, H) / 1920.0) < 1e-9, f"fx.{nm_}(scale='auto') = max(W, H) / 1920 = {e_.params['scale']:.4f}")
+check(abs(stylefx.resolve_scale("auto", 3840, 2160) - 2.0) < 1e-9 and stylefx.resolve_scale(1.5) == 1.5,
+      "resolve_scale: 3840 wide -> 2.0, a number stays")
+
+# edge_hollow: hollow_color / outline_color / dark_level / scale
+reh_c = r1([fx.edge_hollow(hollow_color="#d4a373", outline_color="#1d3557")], "eh_colors", src="ink_card.png").astype(float)
+mean_in = reh_c[65:95, 100:155, :3].reshape(-1, 3).mean(axis=0)
+band_ = reh_c[44:47, 100:155, :3].reshape(-1, 3)
+dark_px = band_[np.argmin(band_.sum(axis=1))]
+check(mean_in[0] - mean_in[2] > 40 and dark_px[2] > dark_px[0] + 20,
+      f"edge_hollow hollow_color #d4a373: interior mean {mean_in.round(0).tolist()} (R - B > 40); outline_color #1d3557: "
+      f"darkest edge pixel {dark_px.tolist()} (B > R)")
+reh_d = r1([fx.edge_hollow(dark_level=0.1)], "eh_dark", src="ink_card.png").astype(float)
+check(float(reh_d[65:95, 100:155, :3].mean()) < interior_lum_before + 10,
+      f"edge_hollow dark_level 0.1: the ink interior (L 0.14) is no longer 'dark', not hollowed "
+      f"({float(reh_d[65:95, 100:155, :3].mean()):.1f} vs {interior_lum_before:.1f})")
+e1 = r1([fx.edge_hollow(stroke_width=1.0, chroma_split=1.0, scale=3.0)], "eh_sc3", src="ink_card.png")
+e2 = r1([fx.edge_hollow(stroke_width=3.0, chroma_split=3.0)], "eh_sc1", src="ink_card.png")
+check(float(np.abs(e1 - e2).max()) <= 1, f"edge_hollow stroke 1 / split 1 x scale 3 = stroke 3 / split 3 (max diff {float(np.abs(e1 - e2).max()):.1f})")
+
+# bevel_alpha: shadow_color
+bv0 = r1([fx.bevel_alpha(2, -60, "white", 0.4)], "bevel_k", color=(0.5, 0.5, 0.5, 1))
+bv1 = r1([fx.bevel_alpha(2, -60, "white", 0.4, shadow_color="#ff0000")], "bevel_red", color=(0.5, 0.5, 0.5, 1))
+pix0, pix1 = bv0[Y1 - 2, 128], bv1[Y1 - 2, 128]
+check(pix1[0] > pix0[0] + 20 and abs(pix1[1] - pix0[1]) <= 1 and abs(pix1[2] - pix0[2]) <= 1,
+      f"bevel_alpha shadow_color red: the shaded edge pixel goes {pix0.tolist()} -> {pix1.tolist()} (R up, G / B unchanged)")
+
+# ionization / photomosh: colours, levels, threshold, the _ext group, scale
+for name_, make_, base_kw in (("ionization", fx.ionization, dict(wobble=2.5, scan_shear=3.0)),
+                              ("photomosh", fx.photomosh, dict(wobble=0.0, scan_shear=0.0))):
+    ref_ = r1([make_(**base_kw)], f"{name_}_ref", src="ion_card.png").astype(float)
+    ext_ = r1([make_(scale=1.0000001, **base_kw)], f"{name_}_ext_same", src="ion_card.png").astype(float)
+    dif = float(np.abs(ext_ - ref_).max())
+    STATS[f"{name_} ext group at defaults vs original (max code diff)"] = round(dif, 2)
+    check(dif <= 2.0, f"{name_}: the _ext group at the default values reproduces the original render (max diff {dif:.2f} code values)")
+    gl = r1([make_(warm_color="#33ff33", cool_color="#ff33ff", **base_kw)], f"{name_}_col", src="ion_card.png").astype(float)
+    lb, rb = gl[52:108, 140:158], gl[52:108, 170:188]
+    lb0 = ref_[52:108, 140:158]
+    gl_l = float((lb[..., 1] - lb[..., 0]).max())
+    gl_r = float((rb[..., 0] - rb[..., 1]).max())
+    check(gl_l > 25 and gl_r > 25 and float((lb0[..., 1] - lb0[..., 0]).max()) < gl_l - 15,
+          f"{name_}: warm_color green gives a green left fringe (G - R {gl_l:.1f}), cool_color magenta a magenta right one (R - G {gl_r:.1f})")
+    li = r1([make_(lift_level=0.4, **base_kw)], f"{name_}_lift", src="ion_card.png").astype(float)
+    check(float(li[56:104, 161:167].mean()) < float(ref_[56:104, 161:167].mean()) - 25,
+          f"{name_}: lift_level 0.4 darkens the glass fill ({float(ref_[56:104, 161:167].mean()):.1f} -> {float(li[56:104, 161:167].mean()):.1f})")
+    it = r1([make_(ink_threshold=0.02, **base_kw)], f"{name_}_thr", src="ion_card.png").astype(float)
+    wd = float((it[52:108, 140:158, 0] - it[52:108, 140:158, 2]).max())
+    wd0 = float((ref_[52:108, 140:158, 0] - ref_[52:108, 140:158, 2]).max())
+    chg = float(np.abs(it - ref_).max())
+    check(chg > 20 and (name_ == "ionization" or wd < wd0 - 20),
+          f"{name_}: ink_threshold 0.02 removes the flares gated by ink (max change {chg:.1f} code values; R - B {wd0:.1f} -> {wd:.1f})")
+
+# scale: the same picture at 2x size with scale=2 looks like the 1x render (box-downsampled)
+card2 = np.kron(card, np.ones((2, 2, 1), np.uint8))
+write_png_rgba(OUT / "ion_card2.png", card2)
+
+
+def render2(effects, tag, src):
+    sc2 = core.new_scene(tag, 1, 1, width=2 * W, height=2 * H, fps=FPS)
+    core.image_layer("L", OUT / src, (0, 0, 2 * W, 2 * H), z=1, interpolation="Closest", effects=effects)
+    return core.pixels(core.render(sc2, [1], OUT / tag)[0]).astype(float)
+
+
+for name_, make_, base_kw in (("ionization", fx.ionization, dict(wobble=0.0, scan_shear=0.0)),
+                              ("photomosh", fx.photomosh, dict(wobble=0.0, scan_shear=0.0))):
+    one = r1([make_(**base_kw)], f"{name_}_1x", src="ion_card.png").astype(float)
+    big = render2([make_(scale=2.0, **base_kw)], f"{name_}_2x", "ion_card2.png")
+    big_s = big.reshape(H, 2, W, 2, 3).mean(axis=(1, 3))
+    naive = render2([make_(**base_kw)], f"{name_}_2x_noscale", "ion_card2.png").reshape(H, 2, W, 2, 3).mean(axis=(1, 3))
+    mae_s, mae_n = float(np.abs(big_s - one).mean()), float(np.abs(naive - one).mean())
+    STATS[f"{name_} scale 2 on a 2x frame vs 1x (MAE; without scale)"] = (round(mae_s, 2), round(mae_n, 2))
+    check(mae_s < mae_n and mae_s < 8.0,
+          f"{name_}: scale=2 on a frame twice as large matches the 1x render better than scale=1 (MAE {mae_s:.2f} vs {mae_n:.2f})")
+
 # ---------------------------------------------------------------- save + reopen
 print("== save / reopen")
 sc = core.new_scene("persist", 1, 3, width=W, height=H, fps=FPS)

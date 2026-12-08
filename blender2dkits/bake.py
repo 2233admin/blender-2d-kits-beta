@@ -121,7 +121,10 @@ def _code_hash(fn):
         except (OSError, TypeError):
             c = getattr(fn, '__code__', None)
             src = repr((c.co_code, c.co_consts, c.co_names)) if c is not None else repr(fn)
-        _CODE[key] = (fn, _h(src, size=8))
+        # a builder made by forge.derive / forge.chain is one closure for every effect: its identity is the builders it
+        # calls and the values it freezes, listed in `k2d_code_parts` (callables are hashed the same way, text is used as is)
+        parts = [_code_hash(x) if callable(x) else str(x) for x in getattr(fn, 'k2d_code_parts', ())]
+        _CODE[key] = (fn, _h(src, *parts, size=8))
     return _CODE[key][1]
 
 

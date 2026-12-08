@@ -252,15 +252,28 @@ def write_png(path, rgba8):
                            + chunk(b'IDAT', zlib.compress(raw, 1)) + chunk(b'IEND', b''))
 
 
+def _tint_rgb(tint):
+    """tint -> (r, g, b) floats 0..1 (anything `core.rgba` takes: '#rrggbb', CSS names, tuples) or None."""
+    if tint is None:
+        return None
+    from . import core
+    return tuple(float(v) for v in core.rgba(tint)[:3])
+
+
 def field(width, height, base_frequency, num_octaves=1, seed=0, type='turbulence', stitch_tiles=False,
-          color_interpolation='linearRGB', origin=(0.0, 0.0), tile=None, emulate_8bit=False, monochrome=False, alpha=None):
+          color_interpolation='linearRGB', origin=(0.0, 0.0), tile=None, emulate_8bit=False, monochrome=False, alpha=None,
+          tint=None):
     """`turbulence()` as the layer shows it: uint8 [h, w, 4] straight RGBA code values. monochrome: the R channel in all
-    three colour channels; alpha: a constant replaces the noise alpha."""
+    three colour channels; alpha: a constant replaces the noise alpha; tint: (r, g, b) / colour multiplied onto the colour
+    channels after `monochrome` (None = untouched)."""
     f = turbulence(width, height, base_frequency, num_octaves, seed, type, stitch_tiles, color_interpolation, origin, tile,
                    emulate_8bit=emulate_8bit)
     if monochrome:
         f[..., 1] = f[..., 0]
         f[..., 2] = f[..., 0]
+    t = _tint_rgb(tint)
+    if t is not None:
+        f[..., :3] *= np.asarray(t)
     if alpha is not None:
         f[..., 3] = float(alpha)
     return np.round(f * 255.0).astype(np.uint8)
@@ -292,7 +305,7 @@ def block_seed(animate, seed, frame, frame_start=1):
 def grain_layer(name, rect, base_frequency, num_octaves=1, seed=0, type='turbulence', stitch_tiles=False,
                 color_interpolation='linearRGB', origin=(0.0, 0.0), tile=None, emulate_8bit=False, monochrome=False,
                 alpha=None, animate=None, z=1, opacity=1.0, blend='normal', effects=None, collection=None, blur=None,
-                soft=None, pixelate=None, scene=None):
+                soft=None, pixelate=None, scene=None, tint=None):
     """feTurbulence noise as a core layer: baked to PNG(s) in `cache_dir()` and shown on an image plane at
     `rect=(x, y, w, h)` (whole px; baked 1:1, noise user space = layer-local px starting at `origin`, see `turbulence`).
 
@@ -300,6 +313,9 @@ def grain_layer(name, rect, base_frequency, num_octaves=1, seed=0, type='turbule
         grain_layer('grain', (0, 0, 1920, 1080), 0.8, num_octaves=3, seed=4, type='fractalNoise',
                     monochrome=True, alpha=1.0, z=50, opacity=0.12, blend='overlay', animate=2)
     monochrome : the R channel in all three colour channels (grey grain).   alpha : constant alpha instead of the noise alpha.
+    tint       : None, or a colour ('#8fb4ff', a CSS name, (r, g, b) 0..1) multiplied onto the baked colour channels (after
+                 `monochrome`): a grey grain turns into a coloured one. Pick it from the picture; note that with 'overlay' a
+                 grey around 0.5 is neutral, a tint that darkens it (every channel < 1) darkens the picture a little too.
     animate    : None (static), N (new seed every N frames) or dict(every=N, start=frame, seed_step=1): block
                  k = (frame - start) // every uses seed + k * seed_step; one PNG per block, shown through a Blender image
                  sequence whose frame offset is keyed per frame (constant keys). Covers the scene's frame range at call time.
@@ -319,6 +335,9 @@ def grain_layer(name, rect, base_frequency, num_octaves=1, seed=0, type='turbule
                 stitch_tiles=bool(stitch_tiles), color_interpolation=color_interpolation,
                 origin=[float(origin[0]), float(origin[1])], tile=None if tile is None else [float(v) for v in tile],
                 emulate_8bit=bool(emulate_8bit), monochrome=bool(monochrome), alpha=alpha)
+    tint_rgb = _tint_rgb(tint)
+    if tint_rgb is not None:                         # only in the cache key / source when given: old files keep their names
+        base['tint'] = list(tint_rgb)
     seed0 = _round_seed(seed)
     step = anim['seed_step'] if anim else 0
     key = hashlib.md5(json.dumps(dict(base, v=CACHE_VERSION, seed=seed0, step=step), sort_keys=True).encode()).hexdigest()[:12]
@@ -327,7 +346,7 @@ def grain_layer(name, rect, base_frequency, num_octaves=1, seed=0, type='turbule
     def bake(sd, path):
         if not path.exists():
             write_png(path, field(w, h, tuple(bf), int(num_octaves), sd, type, stitch_tiles, color_interpolation, origin,
-                                  tile, emulate_8bit, monochrome, alpha))
+                                  tile, emulate_8bit, monochrome, alpha, tint_rgb))
     source = dict(base, seed=seed0, animate=anim, rect=[x, y, w, h])
     if anim is None:
         path = d / f'grain_{key}.png'

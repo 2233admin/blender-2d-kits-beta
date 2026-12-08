@@ -90,6 +90,36 @@ for width, intensity in [(.08, 1), (.08, 2), (.08, 0), (0, 1)]:
     colour = 1 + factor[..., None] * (intensity * np.array([1., .4157, 0.]) - 1.)
     compare(label, got[..., :3], colour * (64 * coverage(RAMP, .5, 1))[..., None])
 
+# rim_blend: how the rim meets the layer's own colour (straight colour s = .4 grey, alpha 64, rim (1, .4157, 0), weight w = .8 band)
+dark = np.full((H, W, 4), 102, np.uint8)
+dark[..., 3] = 64
+RIMC = np.array([1., .4157, 0.])
+for mode, intensity in [('replace', 1.), ('add', 1.), ('screen', 1.), ('multiply', 1.), ('multiply', 1.5), ('add', 2.)]:
+    label = f'rim_blend_{mode}_i{intensity}'
+    got = shot(label, RAMP, main=dark, black=True, threshold=.5, rim_color=(1, .4157, 0, .8), rim_width=.08,
+               rim_intensity=intensity, rim_blend=mode)
+    w = (.8 * (1 - smooth((RAMP - .5) / .08)))[..., None]
+    sv = .4
+    if mode == 'replace':
+        out = sv + w * (intensity * RIMC - sv)
+    elif mode == 'add':
+        out = np.minimum(sv + w * intensity * RIMC, 1.0)
+    elif mode == 'screen':
+        out = 1 - (1 - sv) * (1 - w * intensity * RIMC)
+    else:
+        out = sv * np.maximum(1 + w * (RIMC - 1) * intensity, 0)
+    compare(label, got[..., :3], out * (64 * coverage(RAMP, .5, 1))[..., None])
+d_replace = shot('rim_blend_cmp0', RAMP, main=dark, black=True, threshold=.5, rim_color=(1, .4157, 0, .8), rim_width=.08)
+d_default = shot('rim_blend_cmp1', RAMP, main=dark, black=True, threshold=.5, rim_color=(1, .4157, 0, .8), rim_width=.08, rim_blend='replace')
+check(np.array_equal(d_replace, d_default), "rim_blend default = 'replace' (frame identical)")
+d_add = shot('rim_blend_cmp2', RAMP, main=dark, black=True, threshold=.5, rim_color=(1, .4157, 0, .8), rim_width=.08, rim_blend='add')
+check(np.abs(d_add.astype(float) - d_replace).max() > 3, "rim_blend='add' differs from 'replace' in the rim band")
+try:
+    shot('rim_blend_bad', RAMP, threshold=.5, rim_color='#ff0000', rim_width=.08, rim_blend='burn')
+    check(False, "rim_blend='burn' rejected")
+except ValueError:
+    check(True, "rim_blend='burn' rejected")
+
 rgba = np.stack((NOISE, RAMP, 1-RAMP, .2 + .6*NOISE), axis=-1)
 for i, channel in enumerate(('r', 'g', 'b', 'a', 'luma')):
     got = shot('channel_' + channel, rgba, threshold=.5, invert=True, dissolve_channel=channel,

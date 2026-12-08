@@ -1078,23 +1078,77 @@ _PRESETS = {'linear': 'linear', 'step': 'step', 'ease': (0.25, 0.1, 0.25, 1.0), 
             'ease-out': (0.0, 0.0, 0.58, 1.0), 'ease-in-out': (0.42, 0.0, 0.58, 1.0)}
 
 
-def _parse_curve(c):
-    if isinstance(c, str):
-        k = c.strip().lower()
-        if k in _PRESETS:
-            return _PRESETS[k]
-        m = re.fullmatch(r'cubic-bezier\(([^)]*)\)', k)
-        if not m:
-            raise ValueError(f'unknown curve {c!r}')
-        c = [float(v) for v in m.group(1).split(',')]
+class _Named:
+    """A curve that `blender2dkits.curves.value` evaluates (preset names, native names, option forms): `spec` as given, `fn` = value."""
+    __slots__ = ('spec', 'fn')
+
+    def __init__(self, spec, fn):
+        self.spec, self.fn = spec, fn
+
+    def __repr__(self):
+        return f'_Named({self.spec!r})'
+
+
+def _curves_module():
+    """`blender2dkits.curves` (pure Python), or None when check.py is used as a loose file outside the package."""
+    try:
+        from . import curves
+    except ImportError:
+        return None
+    return curves
+
+
+def _named_curve(spec, key):
+    """Resolve a curve name or option form that the local CSS table does not know, through `blender2dkits.curves`.
+    With `curves.value` (any preset, native name, alias, option form) it is evaluated there; without it the preset table
+    `curves.PRESETS` (cubic-bezier points) is used with the local bezier maths. `key` = lower-cased name or None."""
+    cv = _curves_module()
+    if cv is not None and hasattr(cv, 'value'):
+        try:
+            cv.value(spec, 0.5)
+        except ValueError as e:
+            raise ValueError(f'unknown curve {spec!r} ({e})') from None
+        return _Named(spec, cv.value)
+    presets = getattr(cv, 'PRESETS', None) if cv is not None else None
+    if presets and key is not None:
+        key = {n.replace('-', ''): n for n in presets}.get(key, key)
+        if key in presets:
+            return _bezier_spec(presets[key])
+        if key in getattr(cv, '_NATIVE', ()):
+            raise ValueError(f'curve {spec!r} is a Blender native easing: it needs blender2dkits.curves.value (not in this version)')
+    known = sorted(set(_PRESETS) | set(presets or ()))
+    raise ValueError(f'unknown curve {spec!r}; use one of {known}, (x1, y1, x2, y2) or cubic-bezier(...)')
+
+
+def _bezier_spec(c):
     t = tuple(float(v) for v in c)
     if len(t) != 4:
         raise ValueError('a cubic-bezier curve needs 4 numbers')
     return 'linear' if t == (0.0, 0.0, 1.0, 1.0) else t
 
 
+def _parse_curve(c):
+    """A curve (CSS name, any `blender2dkits.curves` preset or native name, (x1, y1, x2, y2), 'cubic-bezier(...)',
+    ('elastic-out', {options})) -> 'linear' | 'step' | (x1, y1, x2, y2) | _Named. The CSS names and 4-numbers resolve
+    exactly as before; anything else goes through `curves` (see `_named_curve`)."""
+    if isinstance(c, str):
+        k = c.strip().lower()
+        if k in _PRESETS:
+            return _PRESETS[k]
+        m = re.fullmatch(r'cubic-bezier\(([^)]*)\)', k)
+        if not m:
+            return _named_curve(c, k)
+        c = [float(v) for v in m.group(1).split(',')]
+    elif isinstance(c, dict) or (isinstance(c, (list, tuple)) and len(c) == 2 and isinstance(c[1], dict)):
+        return _named_curve(c, None)
+    return _bezier_spec(c)
+
+
 def _ease(c, t):
-    """CSS timing function at progress t (same maths as anim.cubic_bezier_value; step = step-end)."""
+    """CSS timing function at progress t (same maths as anim.cubic_bezier_value; step = step-end); a `_Named` curve is
+    evaluated by `curves.value`."""
+    if isinstance(c, _Named):
+        return float(c.fn(c.spec, min(1.0, max(0.0, t))))
     if c == 'linear':
         return t
     if c == 'step':
@@ -1119,7 +1173,9 @@ def _ease(c, t):
 
 def curve(keys, easing='linear'):
     """The value curve `anim.ease(target, path, keys, curve)` makes, as a function `f(frame) -> value`: `keys=[(frame, value),
-    ...]`, `easing` one CSS curve (name, `(x1, y1, x2, y2)`, 'cubic-bezier(...)') or one per segment. Holds the first / last
+    ...]`, `easing` one curve or one per segment (a list). A curve is anything `curves` accepts: a CSS name, a preset such as
+    'ease-out-expo' / 'cinema' / 'pop', `(x1, y1, x2, y2)`, 'cubic-bezier(...)', and (with `curves.value`, the newer
+    blender2dkits) the Blender native names ('back-out', 'elastic-out', ...). Holds the first / last
     value outside the keys. Values may be numbers only (call it once per axis)."""
     ks = sorted((float(f), float(v)) for f, v in keys)
     n = len(ks) - 1

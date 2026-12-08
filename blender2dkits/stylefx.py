@@ -63,6 +63,34 @@ _PHI1 = 0.6826894921370859        # erf(1 / sqrt 2): b(p - sigma l) - b(p + sigm
 
 _KERNELS = {'sobel': 0, 'prewitt': 1, 'kirsch': 2, 'laplace': 3}
 _KERNEL_MENU = ('Sobel', 'Prewitt', 'Kirsch', 'Laplace')
+SCALE_REF_PX = 1920.0
+"""`scale='auto'`: the px constants of the effects below (stroke widths, wave periods, blur sigmas, shifts) were tuned on a frame
+about 1920 px wide, so ``auto`` = max(width, height) / SCALE_REF_PX (1.0 at 1920, 2.0 at 3840). Every px value of an effect is
+multiplied by its `scale`; the default 1.0 changes nothing."""
+
+
+def resolve_scale(scale='auto', width=None, height=None):
+    """'auto' / None -> max(width, height) / SCALE_REF_PX (the current scene size when not given); a number -> that number."""
+    if scale is None or (isinstance(scale, str) and scale.strip().lower() == 'auto'):
+        if width is None or height is None:
+            width, height = _frame_size()
+        return max(float(width), float(height), 1.0) / SCALE_REF_PX
+    v = float(scale)
+    if not math.isfinite(v) or v <= 0.0:
+        raise ValueError(f"scale must be 'auto' or a positive number (got {scale!r})")
+    return v
+
+
+def _scale_p(scale):
+    """Factory helper: a number stays, 'auto' / None is resolved against the current scene (a keyed value is not possible here)."""
+    return resolve_scale(scale) if (scale is None or isinstance(scale, str)) else scale
+
+
+def _col(v, default=None):
+    """Colour argument -> (r, g, b, a) floats (None -> `default`)."""
+    return fx.parse_color(default if v is None else v)
+
+
 _BLEND = {'normal': 0, 'multiply': 1, 'screen': 2}
 _WAVEFORMS = {'sine': 0, 'square': 1, 'triangle': 2}
 
@@ -132,17 +160,35 @@ def _lerp(g, a, b, f):
 
 # ---------------------------------------------------------------- find_edges
 
+def _find_edges_factory(invert=False, blend=0.0, kernel='sobel', line_color=None, paper_color=None, **kw):
+    custom = line_color is not None or paper_color is not None
+    inv = bool(invert)
+    lc = _col(line_color, (1.0, 1.0, 1.0, 1.0) if inv else (0.0, 0.0, 0.0, 1.0))
+    pc = _col(paper_color, (0.0, 0.0, 0.0, 1.0) if inv else (1.0, 1.0, 1.0, 1.0))
+    return dict(dict(invert=_bool01(invert), blend=blend, kernel=_enum(_KERNELS, 'kernel')(kernel), custom_colors=int(custom),
+                     line_color=lc, paper_color=pc), **kw)
+
+
 @register('find_edges', 'comp',
           [Param('invert', 0, '', (0, 1), 'AE Invert: 0 = dark edges on white (AE default), 1 = bright edges on black',
                  keyable=False, type='int'),
            Param('blend', 0.0, '%', (0.0, 100.0), 'AE Blend With Original, 0..100 %'),
            Param('kernel', 0, '', (0, 3), "edge operator: 0 'sobel', 1 'prewitt', 2 'kirsch', 3 'laplace' (Filter node Type)",
-                 keyable=False, type='int')],
+                 keyable=False, type='int'),
+           Param('custom_colors', 0, '', (0, 1), '1 when line_color / paper_color were given (set by fx.find_edges)',
+                 keyable=False, type='int'),
+           Param('line_color', (0.0, 0.0, 0.0, 1.0), '', (None, None), 'colour of the edge lines (static). Giving it (or '
+                 'paper_color) switches to ONE edge strength e = max over R, G, B: out = lerp(paper, line, e); the alpha of the '
+                 'colours scales the layer alpha (paper alpha 0 = lines only, on transparent)', keyable=False, type='color'),
+           Param('paper_color', (1.0, 1.0, 1.0, 1.0), '', (None, None), 'colour between the lines (static), see line_color',
+                 keyable=False, type='color')],
           'AE Find Edges: the native Filter node (Sobel by default) on the straight colour, per channel, e = raw kernel response; '
           'out = 1 - e (invert 0, AE default: dark coloured lines on white) or e (invert 1), clamped 0..1, then '
-          'lerp(out, original, blend / 100); alpha unchanged. Resolve Edge Detect = invert 1 with kernel sobel / prewitt / kirsch.',
-          factory=lambda invert=False, blend=0.0, kernel='sobel', **kw: dict(
-              dict(invert=_bool01(invert), blend=blend, kernel=_enum(_KERNELS, 'kernel')(kernel)), **kw))
+          'lerp(out, original, blend / 100); alpha unchanged. Resolve Edge Detect = invert 1 with kernel sobel / prewitt / kirsch. '
+          'With line_color and / or paper_color (fx.find_edges(line_color="#1d3557", paper_color="#f1faee")): e = max(e_r, e_g, '
+          'e_b), out = lerp(paper, line, e), alpha = a * lerp(paper.a, line.a, e) (the defaults of a missing colour are the '
+          "invert 0 / 1 pair: black on white / white on black).",
+          factory=_find_edges_factory)
 def _find_edges_fx(g, img, p, ctx):
     r, gg, b, a = _straight(g, img)
     n = g.node('CompositorNodeFilter', 'Find edges (Filter)')
@@ -151,6 +197,12 @@ def _find_edges_fx(g, img, p, ctx):
     n.inputs['Factor'].default_value = 1.0
     e = g.split_color(n.outputs[0])[:3]
     f = _Ar(g).mul(p['blend'], 0.01)
+    if p['custom_colors']:
+        es = g.clamp01(g.op('MAXIMUM', e[0], g.op('MAXIMUM', e[1], e[2])))
+        lc, pc = p['line_color'], p['paper_color']
+        out = [_lerp(g, g.op('ADD', pc[i], g.op('MULTIPLY', es, lc[i] - pc[i])), src, f) for i, src in enumerate((r, gg, b))]
+        ka = g.op('ADD', pc[3], g.op('MULTIPLY', es, lc[3] - pc[3]))
+        return _premul(g, *out, _lerp(g, g.op('MULTIPLY', a, ka), a, f))
     out = []
     for c, src in zip(e, (r, gg, b)):
         v = g.clamp01(c if p['invert'] else g.op('SUBTRACT', 1.0, c))
@@ -255,11 +307,14 @@ def _simple_choker_fx(g, img, p, ctx):
           [Param('thickness', 2.0, 'px', (0.0, None), 'AE Edge Thickness, px: Gaussian sigma of the alpha = thickness * BEVEL_SIGMA_PER_PX'),
            Param('angle', -60.0, 'deg', (None, None), 'AE Light Angle: where the light comes from, degrees clockwise from up (-60 = upper left)'),
            Param('color', (1.0, 1.0, 1.0, 1.0), '', (None, None), 'AE Light Color (highlights), static', keyable=False, type='color'),
-           Param('intensity', 0.4, '', (0.0, 1.0), 'AE Light Intensity 0..1; 0 = off')],
+           Param('intensity', 0.4, '', (0.0, 1.0), 'AE Light Intensity 0..1; 0 = off'),
+           Param('shadow_color', (0.0, 0.0, 0.0, 1.0), '', (None, None), 'colour of the shaded side (static); black (default) = '
+                 'darken c * (1 - k), any other colour = lerp toward it by k', keyable=False, type='color')],
           'AE Bevel Alpha: b = Gaussian(alpha, sigma = thickness); l = (sin angle, -cos angle) points to the light (y down); '
           's = (b(p - sigma l) - b(p + sigma l)) / 0.6827 (1 on a straight edge facing the light, -1 facing away). '
           'Highlight h = clamp(s * intensity) lerps the colour toward the light colour, shadow k = clamp(-s * intensity) '
-          'darkens it (c * (1 - k)); alpha unchanged, nothing outside the alpha. Two Translate nodes sample b.')
+          'darkens it (c * (1 - k)), or with shadow_color lerps toward that colour by k; alpha unchanged, nothing outside the alpha. '
+          'Two Translate nodes sample b.')
 def _bevel_alpha_fx(g, img, p, ctx):
     t, inten = p['thickness'], p['intensity']
     if _static_zero(t) or _static_zero(inten):
@@ -277,9 +332,12 @@ def _bevel_alpha_fx(g, img, p, ctx):
     hl = g.clamp01(ar.mul(s, inten))
     sh = g.clamp01(ar.mul(s, ar.mul(inten, -1.0)))
     cr, cg, cb, _ = p['color']
+    sr, sg, sb, _ = p['shadow_color']
     out = []
-    for ch, lc in zip((r, gg, b), (cr, cg, cb)):
+    for ch, lc, sc in zip((r, gg, b), (cr, cg, cb), (sr, sg, sb)):
         d = g.op('MULTIPLY', ch, g.op('SUBTRACT', 1.0, sh))
+        if sc:                                            # a coloured shade: + a * shadow_color * k
+            d = g.op('ADD', d, g.op('MULTIPLY', g.op('MULTIPLY', a, sh), sc))
         out.append(g.op('ADD', d, g.op('MULTIPLY', g.op('SUBTRACT', g.op('MULTIPLY', a, lc), d), hl)))
     return g.join_color(*out, a)
 
@@ -520,7 +578,8 @@ def _tilt_shift_fx(g, img, p, ctx):
 # ---------------------------------------------------------------- scanlines
 
 def ensure_scanlines_group():
-    """Return the versioned ``blender2dkits.scanlines`` compositor node group."""
+    """Return the versioned ``blender2dkits.scanlines`` compositor node group (v2: line colour and `Scale`; the defaults
+    reproduce v1 exactly)."""
     params = (
         ('Period px', 6.0, 1.0, 4096.0),
         ('Depth', 0.25, 0.0, 1.0),
@@ -528,6 +587,10 @@ def ensure_scanlines_group():
         ('Phase', 0.0, -1000.0, 1000.0),
         ('Waveform', 0.0, 0.0, 2.0),
         ('Mix', 1.0, 0.0, 1.0),
+        ('Scale', 1.0, 0.01, 100.0),
+        ('Color R', 0.0, 0.0, 1.0),
+        ('Color G', 0.0, 0.0, 1.0),
+        ('Color B', 0.0, 0.0, 1.0),
     )
 
     def build(g, img, i):
@@ -538,7 +601,8 @@ def ensure_scanlines_group():
         py = g.op('ADD', xyz.outputs[1], 0.5)
         rad = g.op('MULTIPLY', i['Angle'], math.pi / 180.0)
         u = g.op('SUBTRACT', g.op('MULTIPLY', px, g.op('SINE', rad)), g.op('MULTIPLY', py, g.op('COSINE', rad)))
-        t = g.op('ADD', g.op('DIVIDE', u, g.op('MAXIMUM', i['Period px'], 1e-4)), i['Phase'])
+        period = g.op('MULTIPLY', i['Period px'], i['Scale'])
+        t = g.op('ADD', g.op('DIVIDE', u, g.op('MAXIMUM', period, 1e-4)), i['Phase'])
         c = g.op('COSINE', g.op('MULTIPLY', t, 2.0 * math.pi))
         w_sine = g.op('ADD', 0.5, g.op('MULTIPLY', 0.5, c))
         w_square = g.op('GREATER_THAN', c, 0.0)
@@ -550,22 +614,39 @@ def ensure_scanlines_group():
         dark = g.op('MULTIPLY', g.clamp01(i['Mix']), g.op('MULTIPLY', g.clamp01(i['Depth']), g.op('SUBTRACT', 1.0, w)))
         gain = g.op('SUBTRACT', 1.0, dark)
         r, gg, b, a = g.split_color(img)
-        return g.join_color(g.op('MULTIPLY', r, gain), g.op('MULTIPLY', gg, gain), g.op('MULTIPLY', b, gain), a)
+        ak = g.op('MULTIPLY', a, dark)                        # the line colour (premultiplied) fills the trough share
+        out = [g.op('ADD', g.op('MULTIPLY', ch, gain), g.op('MULTIPLY', ak, i[f'Color {nm}'])) for ch, nm in zip((r, gg, b), 'RGB')]
+        return g.join_color(*out, a)
 
-    return _comp_group('blender2dkits.scanlines', 1, params, build)
+    return _comp_group('blender2dkits.scanlines', 2, params, build)
+
+
+_SCAN_MODES = {'darken': 0, 'lighten': 1}
+
+
+def _scanlines_factory(period_px=6.0, depth=0.25, angle=0.0, phase=0.0, waveform='sine', mix=1.0, mode='darken', color=None,
+                       scale=1.0, **kw):
+    m = _enum(_SCAN_MODES, 'mode')(mode)
+    c = _col(color, (1.0, 1.0, 1.0, 1.0) if m else (0.0, 0.0, 0.0, 1.0))
+    return dict(dict(period_px=period_px, depth=depth, angle=angle, phase=phase, waveform=_enum(_WAVEFORMS, 'waveform')(waveform),
+                     mix=mix, mode=m, color=c, scale=_scale_p(scale)), **kw)
 
 
 @register('scanlines', 'comp',
-          [Param('period_px', 6.0, 'px', (1.0, None), 'spatial period of scanline cycle in px'),
-           Param('depth', 0.25, '', (0.0, 1.0), 'brightness attenuation in scanline troughs (0..1)'),
+          [Param('period_px', 6.0, 'px', (1.0, None), 'spatial period of scanline cycle in px (x scale)'),
+           Param('depth', 0.25, '', (0.0, 1.0), 'how far the troughs go toward the line colour (0..1)'),
            Param('angle', 0.0, 'deg', (None, None), 'scanline tilt angle in degrees (0 = horizontal, 90 = vertical)'),
            Param('phase', 0.0, 'cycles', (None, None), 'phase offset in cycles (1.0 = one full period)'),
            Param('waveform', 0, '', (0, 2), "0 'sine', 1 'square', 2 'triangle'", keyable=False, type='int'),
-           Param('mix', 1.0, '', (0.0, 1.0), 'effect mix (0 = off, 1 = full)')],
-          'Periodic CRT scanline modulation (`sine`, `square`, `triangle`) via `blender2dkits.scanlines` group.',
-          factory=lambda period_px=6.0, depth=0.25, angle=0.0, phase=0.0, waveform='sine', mix=1.0, **kw: dict(
-              dict(period_px=period_px, depth=depth, angle=angle, phase=phase,
-                   waveform=_enum(_WAVEFORMS, 'waveform')(waveform), mix=mix), **kw))
+           Param('mix', 1.0, '', (0.0, 1.0), 'effect mix (0 = off, 1 = full)'),
+           Param('mode', 0, '', (0, 1), "0 'darken' (default: troughs go toward black), 1 'lighten' (toward white); only picks "
+                 "the default of `color`", keyable=False, type='int'),
+           Param('color', (0.0, 0.0, 0.0, 1.0), '', (None, None), 'colour the troughs go toward (static); default black for '
+                 "'darken', white for 'lighten'", keyable=False, type='color'),
+           Param('scale', 1.0, '', (0.01, 100.0), "px multiplier for period_px; 'auto' = max(W, H) / 1920 (see resolve_scale)")],
+          'Periodic CRT scanline modulation (`sine`, `square`, `triangle`) via `blender2dkits.scanlines` group: '
+          'c = c * (1 - k) + a * color * k with k = mix * depth * (1 - wave); `mode` / `color` choose dark or light lines.',
+          factory=_scanlines_factory)
 def _scanlines_fx(g, img, p, ctx):
     if _static_zero(p['depth']) or _static_zero(p['mix']):
         return img
@@ -573,15 +654,18 @@ def _scanlines_fx(g, img, p, ctx):
     n.node_tree = ensure_scanlines_group()
     core.put(g.tree, n.inputs['Image'], img)
     for key, sock in (('period_px', 'Period px'), ('depth', 'Depth'), ('angle', 'Angle'),
-                      ('phase', 'Phase'), ('waveform', 'Waveform'), ('mix', 'Mix')):
+                      ('phase', 'Phase'), ('waveform', 'Waveform'), ('mix', 'Mix'), ('scale', 'Scale')):
         core.put(g.tree, n.inputs[sock], float(p[key]) if _num(p[key]) else p[key])
+    for ch, nm in zip(p['color'][:3], 'RGB'):
+        n.inputs[f'Color {nm}'].default_value = float(ch)
     return n.outputs['Image']
 
 
 # ---------------------------------------------------------------- edge_hollow
 
 def ensure_edge_hollow_group():
-    """Return the versioned ``blender2dkits.edge_hollow`` compositor node group."""
+    """Return the versioned ``blender2dkits.edge_hollow`` compositor node group (v2: interior / outline colours, dark level and
+    `Scale` as inputs; the defaults reproduce v1)."""
     params = (
         ('Threshold', 0.18, 0.0, 1.0),
         ('Stroke Width', 2.0, 0.0, 100.0),
@@ -589,6 +673,10 @@ def ensure_edge_hollow_group():
         ('Outline Mix', 0.9, 0.0, 1.0),
         ('Chroma Split', 0.0, -200.0, 200.0),
         ('Mix', 1.0, 0.0, 1.0),
+        ('Dark Level', 0.50, 0.0, 1.0),
+        ('Scale', 1.0, 0.01, 100.0),
+        ('Hollow R', 0.95, 0.0, 1.0), ('Hollow G', 0.95, 0.0, 1.0), ('Hollow B', 0.95, 0.0, 1.0),
+        ('Outline R', 0.015, 0.0, 1.0), ('Outline G', 0.015, 0.0, 1.0), ('Outline B', 0.015, 0.0, 1.0),
     )
 
     def build(g, img, i):
@@ -604,20 +692,21 @@ def ensure_edge_hollow_group():
         edge_raw = g.op('MAXIMUM', er, g.op('MAXIMUM', eg, eb))
         edge_bin = g.clamp01(g.op('MULTIPLY', g.op('SUBTRACT', edge_raw, i['Threshold']), 4.0))
 
-        sigma = g.op('MULTIPLY', g.op('MAXIMUM', i['Stroke Width'], 0.0), 0.4)
+        stroke = g.op('MULTIPLY', i['Stroke Width'], i['Scale'])
+        sigma = g.op('MULTIPLY', g.op('MAXIMUM', stroke, 0.0), 0.4)
         eb_img = blur.gaussian_calibrated(g.tree, _gray(g, edge_bin), sigma)
         edge_blur = g.split_color(eb_img)[0]
         edge_mask = g.op('MULTIPLY', g.clamp01(g.op('MULTIPLY', edge_blur, 2.4)),
-                         g.op('GREATER_THAN', i['Stroke Width'], 1e-4))
+                         g.op('GREATER_THAN', stroke, 1e-4))
 
-        dark_mask = g.clamp01(g.op('MULTIPLY', g.op('SUBTRACT', 0.50, lum), 4.0))
+        dark_mask = g.clamp01(g.op('MULTIPLY', g.op('SUBTRACT', i['Dark Level'], lum), 4.0))
         hollow_fac = g.op('MULTIPLY', g.clamp01(i['Hollow']), g.op('MULTIPLY', dark_mask, g.op('SUBTRACT', 1.0, edge_mask)))
         outline_fac = g.op('MULTIPLY', g.clamp01(i['Outline Mix']), edge_mask)
 
         proc = []
-        for ch in (r, gg, b):
-            c_h = _lerp(g, ch, 0.95, hollow_fac)
-            proc.append(_lerp(g, c_h, 0.015, outline_fac))
+        for ch, nm in zip((r, gg, b), 'RGB'):
+            c_h = _lerp(g, ch, i[f'Hollow {nm}'], hollow_fac)
+            proc.append(_lerp(g, c_h, i[f'Outline {nm}'], outline_fac))
 
         def shift_x(ch, dx, label):
             tr = g.node('CompositorNodeTranslate', label)
@@ -629,14 +718,23 @@ def ensure_edge_hollow_group():
             tr.inputs['Extension Y'].default_value = 'Extend'
             return g.split_color(tr.outputs[0])[0]
 
-        pr = shift_x(proc[0], g.op('MULTIPLY', i['Chroma Split'], -1.0), 'Edge chroma (R)')
+        split = g.op('MULTIPLY', i['Chroma Split'], i['Scale'])
+        pr = shift_x(proc[0], g.op('MULTIPLY', split, -1.0), 'Edge chroma (R)')
         pg = proc[1]
-        pb = shift_x(proc[2], i['Chroma Split'], 'Edge chroma (B)')
+        pb = shift_x(proc[2], split, 'Edge chroma (B)')
         mix = g.clamp01(i['Mix'])
         out_r, out_g, out_b = _lerp(g, r, pr, mix), _lerp(g, gg, pg, mix), _lerp(g, b, pb, mix)
         return _premul(g, out_r, out_g, out_b, a)
 
-    return _comp_group('blender2dkits.edge_hollow', 1, params, build)
+    return _comp_group('blender2dkits.edge_hollow', 2, params, build)
+
+
+def _edge_hollow_factory(threshold=0.18, stroke_width=2.0, hollow=0.85, outline_mix=0.9, chroma_split=0.0, mix=1.0,
+                         hollow_color=None, outline_color=None, dark_level=0.50, scale=1.0, **kw):
+    return dict(dict(threshold=threshold, stroke_width=stroke_width, hollow=hollow, outline_mix=outline_mix,
+                     chroma_split=chroma_split, mix=mix, hollow_color=_col(hollow_color, (0.95, 0.95, 0.95, 1.0)),
+                     outline_color=_col(outline_color, (0.015, 0.015, 0.015, 1.0)), dark_level=dark_level,
+                     scale=_scale_p(scale)), **kw)
 
 
 @register('edge_hollow', 'comp',
@@ -645,8 +743,17 @@ def ensure_edge_hollow_group():
            Param('hollow', 0.85, '', (0.0, 1.0), 'amount to lift dark non-edge interiors toward light neutral'),
            Param('outline_mix', 0.9, '', (0.0, 1.0), 'dark outline ink blend on detected edges'),
            Param('chroma_split', 0.0, 'px', (None, None), 'horizontal R/B fringe shift in px'),
-           Param('mix', 1.0, '', (0.0, 1.0), 'effect mix (0 = off, 1 = full)')],
-          'Sobel edge extraction that hollows dark interiors and preserves crisp outlines (`blender2dkits.edge_hollow` group).')
+           Param('mix', 1.0, '', (0.0, 1.0), 'effect mix (0 = off, 1 = full)'),
+           Param('hollow_color', (0.95, 0.95, 0.95, 1.0), '', (None, None), 'colour the hollowed dark interiors are lifted toward '
+                 '(static; default light grey 0.95 = "paper")', keyable=False, type='color'),
+           Param('outline_color', (0.015, 0.015, 0.015, 1.0), '', (None, None), 'colour of the outline ink on the edges (static; '
+                 'default near black)', keyable=False, type='color'),
+           Param('dark_level', 0.50, '', (0.0, 1.0), 'luma below which an interior counts as dark and is hollowed: '
+                 'dark_mask = clamp((dark_level - L) * 4)'),
+           Param('scale', 1.0, '', (0.01, 100.0), "px multiplier for stroke_width and chroma_split; 'auto' = max(W, H) / 1920")],
+          'Sobel edge extraction that hollows dark interiors and preserves crisp outlines (`blender2dkits.edge_hollow` group). '
+          'hollow_color / outline_color / dark_level replace the built-in light-grey interior, near-black ink and 0.50 threshold.',
+          factory=_edge_hollow_factory)
 def _edge_hollow_fx(g, img, p, ctx):
     if _static_zero(p['mix']):
         return img
@@ -654,8 +761,12 @@ def _edge_hollow_fx(g, img, p, ctx):
     n.node_tree = ensure_edge_hollow_group()
     core.put(g.tree, n.inputs['Image'], img)
     for key, sock in (('threshold', 'Threshold'), ('stroke_width', 'Stroke Width'), ('hollow', 'Hollow'),
-                      ('outline_mix', 'Outline Mix'), ('chroma_split', 'Chroma Split'), ('mix', 'Mix')):
+                      ('outline_mix', 'Outline Mix'), ('chroma_split', 'Chroma Split'), ('mix', 'Mix'),
+                      ('dark_level', 'Dark Level'), ('scale', 'Scale')):
         core.put(g.tree, n.inputs[sock], p[key])
+    for key, nm in (('hollow_color', 'Hollow'), ('outline_color', 'Outline')):
+        for ch, c in zip(p[key][:3], 'RGB'):
+            n.inputs[f'{nm} {c}'].default_value = float(ch)
     return n.outputs['Image']
 
 
@@ -673,8 +784,20 @@ def _shift_xy(g, ch, dx, dy, label):
     return g.split_color(tr.outputs[0])[0]
 
 
-def _liquid_scan_warp(g, img, amp, wobble_sock, shear_sock, seed_sock, evol_sock, prefix):
-    """Smooth liquid ripple wobble + intermittent 3px horizontal scanline shear (Extend)."""
+class _Px:
+    """Pixel constants of the ionization / photomosh groups: plain numbers in the original groups (`scale` None), multiplied
+    by the `Scale` input in the `_ext` groups."""
+
+    def __init__(self, g, scale=None):
+        self.g, self.scale = g, scale
+
+    def __call__(self, v):
+        return v if self.scale is None else self.g.op('MULTIPLY', v, self.scale)
+
+
+def _liquid_scan_warp(g, img, amp, wobble_sock, shear_sock, seed_sock, evol_sock, prefix, S=None):
+    """Smooth liquid ripple wobble + intermittent 3px horizontal scanline shear (Extend). `S`: a `_Px` (default: no scale)."""
+    S = S or _Px(g)
     pixels = fx._pixel_coords(g, img)
     xyz = g.node('ShaderNodeSeparateXYZ')
     g.tree.links.new(pixels, xyz.inputs[0])
@@ -685,23 +808,23 @@ def _liquid_scan_warp(g, img, amp, wobble_sock, shear_sock, seed_sock, evol_sock
     evol_rad = g.op('MULTIPLY', evol_sock, math.pi / 180.0)
     seed_off = g.op('MULTIPLY', seed_sock, 1.73)
 
-    n_wob = _noise(g, g.op('DIVIDE', px, 64.0), g.op('DIVIDE', py, 48.0), evol_w, 1.0, f'{prefix} wobble')
-    sin_y = g.op('SINE', g.op('ADD', g.op('DIVIDE', py, 24.0), g.op('ADD', evol_rad, seed_off)))
-    cos_xy = g.op('COSINE', g.op('ADD', g.op('ADD', g.op('DIVIDE', px, 42.0), g.op('DIVIDE', py, 56.0)),
+    n_wob = _noise(g, g.op('DIVIDE', px, S(64.0)), g.op('DIVIDE', py, S(48.0)), evol_w, 1.0, f'{prefix} wobble')
+    sin_y = g.op('SINE', g.op('ADD', g.op('DIVIDE', py, S(24.0)), g.op('ADD', evol_rad, seed_off)))
+    cos_xy = g.op('COSINE', g.op('ADD', g.op('ADD', g.op('DIVIDE', px, S(42.0)), g.op('DIVIDE', py, S(56.0))),
                                  g.op('ADD', evol_rad, seed_off)))
     wave_x = g.op('ADD', g.op('MULTIPLY', sin_y, 0.6), g.op('MULTIPLY', g.op('SUBTRACT', g.op('MULTIPLY', n_wob, 2.0), 1.0), 0.4))
-    wob_amp = g.op('MULTIPLY', g.op('MAXIMUM', wobble_sock, 0.0), amp)
+    wob_amp = g.op('MULTIPLY', g.op('MAXIMUM', S(wobble_sock), 0.0), amp)
     wob_x = g.op('MULTIPLY', wave_x, wob_amp)
     wob_y = g.op('MULTIPLY', cos_xy, g.op('MULTIPLY', wob_amp, 0.4))
 
-    band = g.op('FLOOR', g.op('DIVIDE', g.op('ADD', xyz.outputs[1], 1e-3), 3.0))
+    band = g.op('FLOOR', g.op('DIVIDE', g.op('ADD', xyz.outputs[1], 1e-3), S(3.0)))
     band_c = g.op('MULTIPLY', band, 2.13)
     seed_s = g.op('MULTIPLY', seed_sock, 13.7)
     n_gate = _noise(g, band_c, seed_s, evol_w, 0.0, f'{prefix} shear gate')
     n_sdir = _noise(g, g.op('ADD', band_c, _DECORR[0]), g.op('ADD', seed_s, _DECORR[1]), evol_w, 0.0, f'{prefix} shear dir')
     shear_gate = g.clamp01(g.op('MULTIPLY', g.op('SUBTRACT', n_gate, 0.56), 10.0))
     shear_dir = g.op('SUBTRACT', g.op('MULTIPLY', g.clamp01(g.op('ADD', g.op('MULTIPLY', g.op('SUBTRACT', n_sdir, 0.5), 2.5), 0.5)), 2.0), 1.0)
-    shear_x = g.op('MULTIPLY', g.op('MULTIPLY', shear_dir, shear_gate), g.op('MULTIPLY', g.op('MAXIMUM', shear_sock, 0.0), amp))
+    shear_x = g.op('MULTIPLY', g.op('MULTIPLY', shear_dir, shear_gate), g.op('MULTIPLY', g.op('MAXIMUM', S(shear_sock), 0.0), amp))
 
     disp = g.node('CompositorNodeDisplace', f'{prefix} warp')
     core.put(g.tree, disp.inputs[0], img)
@@ -716,14 +839,15 @@ def _liquid_scan_warp(g, img, amp, wobble_sock, shear_sock, seed_sock, evol_sock
     return r_w, g_w, b_w, a_w, lum, wob_x, wob_y, sin_y, disp.outputs[0]
 
 
-def _directional_relief(g, lum, relief_sock, amp01, prefix):
+def _directional_relief(g, lum, relief_sock, amp01, prefix, S=None):
     """Extend-safe tight directional emboss bevel gradients and highlight/shadow masks."""
-    l_l1 = _shift_xy(g, lum, 1.0, 0.0, f'{prefix} L1')
-    l_r1 = _shift_xy(g, lum, -1.0, 0.0, f'{prefix} R1')
-    l_l2 = _shift_xy(g, lum, 2.2, 0.0, f'{prefix} L2')
-    l_r2 = _shift_xy(g, lum, -2.2, 0.0, f'{prefix} R2')
-    l_u1 = _shift_xy(g, lum, 0.0, -1.2, f'{prefix} U1')
-    l_d1 = _shift_xy(g, lum, 0.0, 1.2, f'{prefix} D1')
+    S = S or _Px(g)
+    l_l1 = _shift_xy(g, lum, S(1.0), 0.0, f'{prefix} L1')
+    l_r1 = _shift_xy(g, lum, S(-1.0), 0.0, f'{prefix} R1')
+    l_l2 = _shift_xy(g, lum, S(2.2), 0.0, f'{prefix} L2')
+    l_r2 = _shift_xy(g, lum, S(-2.2), 0.0, f'{prefix} R2')
+    l_u1 = _shift_xy(g, lum, 0.0, S(-1.2), f'{prefix} U1')
+    l_d1 = _shift_xy(g, lum, 0.0, S(1.2), f'{prefix} D1')
     gx = g.op('ADD', g.op('MULTIPLY', g.op('SUBTRACT', l_l1, l_r1), 0.7),
               g.op('MULTIPLY', g.op('SUBTRACT', l_l2, l_r2), 0.3))
     gy = g.op('SUBTRACT', l_u1, l_d1)
@@ -736,16 +860,17 @@ def _directional_relief(g, lum, relief_sock, amp01, prefix):
     return gx, gy, grad_mag, dark_bev, spec_bev
 
 
-def _stroke_scale_mask(g, lum, grad_mag):
+def _stroke_scale_mask(g, lum, grad_mag, S=None):
     """Three-way band-pass mask: triggers on isolated sharp strokes (L_narrow < 0.60, L_wide > 0.42,
     local sharp edges present); keeps thin grids, soft nebula clouds, and solid dark masses un-hollowed."""
+    S = S or _Px(g)
     lum_gray = _gray(g, lum)
-    l_narrow = g.split_color(blur.gaussian(g.tree, lum_gray, 2.6))[0]
+    l_narrow = g.split_color(_gauss(g, lum_gray, S(2.6)))[0]
     ref_l = g.op('MAXIMUM', lum, l_narrow)
     narrow_dark = g.clamp01(g.op('MULTIPLY', g.op('SUBTRACT', 0.60, ref_l), 4.8))
-    l_wide = g.split_color(blur.gaussian(g.tree, lum_gray, 20.0))[0]
+    l_wide = g.split_color(_gauss(g, lum_gray, S(20.0)))[0]
     wide_bright = g.clamp01(g.op('MULTIPLY', g.op('SUBTRACT', l_wide, 0.43), 6.5))
-    sharp = g.split_color(blur.gaussian(g.tree, _gray(g, grad_mag), 7.0))[0]
+    sharp = g.split_color(_gauss(g, _gray(g, grad_mag), S(7.0)))[0]
     sharp_gate = g.clamp01(g.op('MULTIPLY', g.op('SUBTRACT', sharp, 0.060), 16.0))
     bold_core = g.op('MULTIPLY', narrow_dark, g.op('MULTIPLY', wide_bright, sharp_gate))
     return bold_core, l_wide, sharp_gate
@@ -764,170 +889,249 @@ def _prism_flares(g, ink_drop, cs, amp01, hold_mask, taps, gain, prefix):
     return g.op('MULTIPLY', flare_l, scale), g.op('MULTIPLY', flare_r, scale)
 
 
-def ensure_ionization_group():
-    """Return the versioned ``blender2dkits.ionization`` compositor node group (v2: wide-scale nebula guard)."""
-    params = (
-        ('Intensity', 1.0, 0.0, 4.0),
-        ('Chroma Shift', 7.0, -200.0, 200.0),
-        ('Hollow', 0.92, 0.0, 1.0),
-        ('Relief', 1.0, 0.0, 4.0),
-        ('Wobble', 3.5, 0.0, 200.0),
-        ('Scan Shear', 4.0, 0.0, 200.0),
-        ('Smear', 0.45, 0.0, 1.0),
-        ('Flash Invert', 0.0, 0.0, 1.0),
-        ('Seed', 0.0, -1e6, 1e6),
-        ('Evolution', 0.0, -1e6, 1e6),
-        ('Mix', 1.0, 0.0, 1.0),
-    )
-
-    def build(g, img, i):
-        amp = g.op('MAXIMUM', i['Intensity'], 0.0)
-        amp01 = g.clamp01(amp)
-        mix = g.clamp01(i['Mix'])
-        r_in, g_in, b_in, a_in = _straight(g, img)
-
-        r_w, g_w, b_w, a_w, lum, _wx, _wy, _sy, _wimg = _liquid_scan_warp(
-            g, img, amp, i['Wobble'], i['Scan Shear'], i['Seed'], i['Evolution'], 'Ionization')
-
-        _gx, _gy, grad_mag, dark_bev, spec_bev = _directional_relief(g, lum, i['Relief'], amp01, 'Ionization relief')
-        bold_core, _l_wide, _sg = _stroke_scale_mask(g, lum, grad_mag)
-        hollow_fac = g.op('MULTIPLY', g.clamp01(i['Hollow']), g.op('MULTIPLY', bold_core, amp01))
-
-        c_rel = []
-        for ch in (r_w, g_w, b_w):
-            ch_h = _lerp(g, ch, 0.96, hollow_fac)
-            ch_d = _lerp(g, ch_h, 0.03, dark_bev)
-            c_rel.append(g.clamp01(g.op('ADD', ch_d, g.op('MULTIPLY', spec_bev, 0.40))))
-
-        cs = g.op('MULTIPLY', i['Chroma Shift'], amp)
-        ink_drop = g.clamp01(g.op('MULTIPLY', g.op('SUBTRACT', 0.45, lum), 3.6))
-        not_hollow = g.op('SUBTRACT', 1.0, hollow_fac)
-        flare_l, flare_r = _prism_flares(
-            g, ink_drop, cs, amp01, not_hollow,
-            ((0.55, 0.12, 1.0), (1.05, -0.08, 1.0)), 0.42, 'Ion flare')
-
-        warm_tint = (0.0, 0.48, 0.90)
-        cool_tint = (0.85, 0.25, 0.0)
-        cs_tight = g.op('MULTIPLY', cs, 0.22)
-        base_shifts = (cs_tight, 0.0, g.op('MULTIPLY', cs_tight, -1.0))
-
-        sm_w = g.op('MULTIPLY', g.clamp01(i['Smear']), g.op('MULTIPLY', amp01, not_hollow))
-        inv_f = g.clamp01(i['Flash Invert'])
-
-        out_chans = []
-        for idx, (ch_rel, b_shift, wt, ct) in enumerate(zip(c_rel, base_shifts, warm_tint, cool_tint)):
-            pc = _shift_xy(g, ch_rel, b_shift, 0.0, f'Prism base {idx}') if b_shift != 0.0 else ch_rel
-            flared = g.clamp01(g.op('MULTIPLY', g.op('MULTIPLY', pc, g.op('SUBTRACT', 1.0, g.op('MULTIPLY', flare_l, wt))),
-                                    g.op('SUBTRACT', 1.0, g.op('MULTIPLY', flare_r, ct))))
-            t_ul = _shift_xy(g, ch_rel, g.op('MULTIPLY', cs, -1.0), g.op('MULTIPLY', cs, 0.50), f'Smear UL {idx}')
-            t_hl = _shift_xy(g, ch_rel, g.op('MULTIPLY', cs, -0.55), 0.0, f'Smear HL {idx}')
-            t_hr = _shift_xy(g, ch_rel, g.op('MULTIPLY', cs, 0.65), 0.0, f'Smear HR {idx}')
-            echo = g.op('ADD', g.op('MULTIPLY', t_ul, 0.40),
-                        g.op('ADD', g.op('MULTIPLY', t_hl, 0.35), g.op('MULTIPLY', t_hr, 0.25)))
-            prism_smear = _lerp(g, flared, g.op('MINIMUM', flared, echo), sm_w)
-            flashed = _lerp(g, prism_smear, g.op('SUBTRACT', 1.0, prism_smear), inv_f)
-            out_chans.append(_lerp(g, (r_in, g_in, b_in)[idx], flashed, mix))
-
-        out_a = _lerp(g, a_in, a_w, mix)
-        return _premul(g, out_chans[0], out_chans[1], out_chans[2], out_a)
-
-    return _comp_group('blender2dkits.ionization', 2, params, build)
+_ION_PARAMS = (
+    ('Intensity', 1.0, 0.0, 4.0),
+    ('Chroma Shift', 7.0, -200.0, 200.0),
+    ('Hollow', 0.92, 0.0, 1.0),
+    ('Relief', 1.0, 0.0, 4.0),
+    ('Wobble', 3.5, 0.0, 200.0),
+    ('Scan Shear', 4.0, 0.0, 200.0),
+    ('Smear', 0.45, 0.0, 1.0),
+    ('Flash Invert', 0.0, 0.0, 1.0),
+    ('Seed', 0.0, -1e6, 1e6),
+    ('Evolution', 0.0, -1e6, 1e6),
+    ('Mix', 1.0, 0.0, 1.0),
+)
+_ION_DEFAULTS = dict(warm_color=(1.0, 0.52, 0.10, 1.0), cool_color=(0.15, 0.75, 1.0, 1.0), lift_level=0.96,
+                     shadow_level=0.03, ink_threshold=0.45, scale=1.0)
+_MOSH_DEFAULTS = dict(warm_color=(1.0, 0.46, 0.06, 1.0), cool_color=(0.12, 0.74, 1.0, 1.0), lift_level=0.82,
+                      shadow_level=0.04, ink_threshold=0.32, scale=1.0)
+_EXT_KEYS = (('Scale', 'scale'), ('Lift Level', 'lift_level'), ('Shadow Level', 'shadow_level'),
+             ('Ink Threshold', 'ink_threshold'))
 
 
-def ensure_photomosh_group():
-    """Return the versioned ``blender2dkits.photomosh`` compositor node group."""
-    params = (
-        ('Intensity', 1.0, 0.0, 4.0),
-        ('Chroma Shift', 13.0, -200.0, 200.0),
-        ('Glass Translucent', 0.72, 0.0, 1.0),
-        ('Relief', 1.2, 0.0, 4.0),
-        ('Wobble', 4.0, 0.0, 200.0),
-        ('Scan Shear', 4.5, 0.0, 200.0),
-        ('Smear', 0.60, 0.0, 1.0),
-        ('Ghost Mix', 0.32, 0.0, 1.0),
-        ('Seed', 0.0, -1e6, 1e6),
-        ('Evolution', 0.0, -1e6, 1e6),
-        ('Mix', 1.0, 0.0, 1.0),
-    )
+def _ext_params(d):
+    """Extra inputs of the `_ext` groups, defaults = the preset `d` (the original look)."""
+    out = [('Scale', d['scale'], 0.01, 100.0), ('Lift Level', d['lift_level'], 0.0, 1.0),
+           ('Shadow Level', d['shadow_level'], 0.0, 1.0), ('Ink Threshold', d['ink_threshold'], 0.0, 1.0)]
+    for nm in ('Warm', 'Cool'):
+        for c, v in zip('RGB', d[nm.lower() + '_color']):
+            out.append((f'{nm} {c}', v, 0.0, 1.0))
+    return tuple(out)
 
-    def build(g, img, i):
-        amp = g.op('MAXIMUM', i['Intensity'], 0.0)
-        amp01 = g.clamp01(amp)
-        mix = g.clamp01(i['Mix'])
-        r_in, g_in, b_in, a_in = _straight(g, img)
 
-        # Layer (d): smooth liquid wave wobble + 3px horizontal scanline cracks
-        r_w, g_w, b_w, a_w, lum, wob_x, wob_y, sin_y, warped_img = _liquid_scan_warp(
-            g, img, amp, i['Wobble'], i['Scan Shear'], i['Seed'], i['Evolution'], 'Mosh')
+def _ext_unpack(g, i):
+    """(S, warm_absorb, cool_absorb, lift, shadow, ink) of an `_ext` group: absorb = 1 - colour per channel."""
+    S = _Px(g, i['Scale'])
+    warm = tuple(g.op('SUBTRACT', 1.0, i[f'Warm {c}']) for c in 'RGB')
+    cool = tuple(g.op('SUBTRACT', 1.0, i[f'Cool {c}']) for c in 'RGB')
+    return S, warm, cool, i['Lift Level'], i['Shadow Level'], i['Ink Threshold']
 
-        # Tight edge bevel gradients + 3-way scale/sharpness mask (protects grids & nebula smoke)
-        gx, gy, grad_mag, dark_bev, spec_bev = _directional_relief(g, lum, i['Relief'], amp01, 'Mosh relief')
-        bold_core, l_wide, sharp_gate = _stroke_scale_mask(g, lum, grad_mag)
 
-        # Layer (a): translucent gradient-refracted crystal glass (never opaque flat white cutout)
-        ref_disp = g.node('CompositorNodeDisplace', 'Mosh refract')
-        core.put(g.tree, ref_disp.inputs[0], warped_img)
-        core.put(g.tree, ref_disp.inputs['Displacement'], g._xyz(
-            g.op('ADD', g.op('MULTIPLY', gx, 10.0), g.op('MULTIPLY', wob_x, 0.65)),
-            g.op('ADD', g.op('MULTIPLY', gy, 6.0), g.op('MULTIPLY', wob_y, 0.5))))
-        ref_disp.inputs['Interpolation'].default_value = 'Bilinear'
-        ref_disp.inputs['Extension X'].default_value = 'Extend'
-        ref_disp.inputs['Extension Y'].default_value = 'Extend'
-        r_ref, g_ref, b_ref, _a_ref = _straight(g, ref_disp.outputs[0])
+def _ionization_build(g, img, i, ext):
+    amp = g.op('MAXIMUM', i['Intensity'], 0.0)
+    amp01 = g.clamp01(amp)
+    mix = g.clamp01(i['Mix'])
+    r_in, g_in, b_in, a_in = _straight(g, img)
+    if ext:
+        S, warm_tint, cool_tint, lift, shadow, ink_thr = _ext_unpack(g, i)
+    else:
+        S, warm_tint, cool_tint, lift, shadow, ink_thr = _Px(g), (0.0, 0.48, 0.90), (0.85, 0.25, 0.0), 0.96, 0.03, 0.45
 
-        glass_fac = g.op('MULTIPLY', g.clamp01(i['Glass Translucent']), g.op('MULTIPLY', bold_core, amp01))
-        paper_glow = g.clamp01(g.op('ADD', g.op('ADD', 0.82, g.op('MULTIPLY', l_wide, 0.14)), g.op('MULTIPLY', sin_y, 0.04)))
+    r_w, g_w, b_w, a_w, lum, _wx, _wy, _sy, _wimg = _liquid_scan_warp(
+        g, img, amp, i['Wobble'], i['Scan Shear'], i['Seed'], i['Evolution'], 'Ionization', S)
 
-        c_rel = []
-        for ch, ch_ref in zip((r_w, g_w, b_w), (r_ref, g_ref, b_ref)):
-            c_glass = _lerp(g, paper_glow, ch_ref, 0.20)
-            ch_h = _lerp(g, ch, c_glass, glass_fac)
-            ch_d = _lerp(g, ch_h, 0.04, dark_bev)
-            c_rel.append(g.clamp01(g.op('ADD', ch_d, g.op('MULTIPLY', spec_bev, 0.38))))
+    _gx, _gy, grad_mag, dark_bev, spec_bev = _directional_relief(g, lum, i['Relief'], amp01, 'Ionization relief', S)
+    bold_core, _l_wide, _sg = _stroke_scale_mask(g, lum, grad_mag, S)
+    hollow_fac = g.op('MULTIPLY', g.clamp01(i['Hollow']), g.op('MULTIPLY', bold_core, amp01))
 
-        # Layer (b): wide 3-band warm-amber left / cool-cyan-cobalt right prism gated to dark ink/nebula (not gray grids)
-        cs = g.op('MULTIPLY', i['Chroma Shift'], amp)
-        ink_drop = g.clamp01(g.op('MULTIPLY', g.op('SUBTRACT', 0.32, lum), 4.5))
-        not_glass = g.clamp01(g.op('SUBTRACT', 1.0, g.op('MULTIPLY', glass_fac, 1.35)))
-        flare_l, flare_r = _prism_flares(
-            g, ink_drop, cs, amp01, not_glass,
-            ((0.35, 0.08, 0.44), (0.72, -0.06, 0.36), (1.12, 0.03, 0.22)), 0.82, 'Mosh flare')
+    c_rel = []
+    for ch in (r_w, g_w, b_w):
+        ch_h = _lerp(g, ch, lift, hollow_fac)
+        ch_d = _lerp(g, ch_h, shadow, dark_bev)
+        c_rel.append(g.clamp01(g.op('ADD', ch_d, g.op('MULTIPLY', spec_bev, 0.40))))
 
-        prism_zone = g.clamp01(g.op('ADD', g.op('MULTIPLY', g.split_color(blur.gaussian(g.tree, _gray(g, ink_drop), 6.0))[0], 1.8), bold_core))
-        warm_tint = (0.0, 0.54, 0.94)
-        cool_tint = (0.88, 0.26, 0.0)
-        cs_base = g.op('MULTIPLY', cs, 0.14)
-        base_shifts = (cs_base, 0.0, g.op('MULTIPLY', cs_base, -1.0))
+    cs = g.op('MULTIPLY', S(i['Chroma Shift']), amp)
+    ink_drop = g.clamp01(g.op('MULTIPLY', g.op('SUBTRACT', ink_thr, lum), 3.6))
+    not_hollow = g.op('SUBTRACT', 1.0, hollow_fac)
+    flare_l, flare_r = _prism_flares(
+        g, ink_drop, cs, amp01, not_hollow,
+        ((0.55, 0.12, 1.0), (1.05, -0.08, 1.0)), 0.42, 'Ion flare')
 
-        # Layer (c): smooth anisotropic 1D horizontal cyan/amber streak smear + subtle upper-left chromatic ghost
-        sm_sigma_x = g.op('MAXIMUM', g.op('MULTIPLY', g.op('ABSOLUTE', cs), 0.60), 0.5)
-        smear_src = g.clamp01(g.op('MULTIPLY', g.op('SUBTRACT', 0.42, lum), 3.4))
-        sm_band = g.split_color(blur.gaussian(g.tree, _gray(g, smear_src), sm_sigma_x, 0.75))[0]
-        sm_w = g.op('MULTIPLY', g.clamp01(i['Smear']), g.op('MULTIPLY', g.op('MULTIPLY', amp01, not_glass), 1.35))
-        sm_l = g.clamp01(g.op('MULTIPLY', _shift_xy(g, sm_band, g.op('MULTIPLY', cs, -0.58), 0.0, 'Mosh smear L'), sm_w))
-        sm_r = g.clamp01(g.op('MULTIPLY', _shift_xy(g, sm_band, g.op('MULTIPLY', cs, 0.58), 0.0, 'Mosh smear R'), sm_w))
+    cs_tight = g.op('MULTIPLY', cs, 0.22)
+    base_shifts = (cs_tight, 0.0, g.op('MULTIPLY', cs_tight, -1.0))
 
-        ghost_w = g.op('MULTIPLY', g.clamp01(i['Ghost Mix']),
-                       g.op('MULTIPLY', amp01, g.op('MULTIPLY', not_glass, g.op('ADD', 0.45, g.op('MULTIPLY', sharp_gate, 0.55)))))
-        ghost_dx = (-0.95, -0.82, -0.70)
+    sm_w = g.op('MULTIPLY', g.clamp01(i['Smear']), g.op('MULTIPLY', amp01, not_hollow))
+    inv_f = g.clamp01(i['Flash Invert'])
 
-        out_chans = []
-        for idx, (ch_rel, b_shift, wt, ct, gdx) in enumerate(zip(c_rel, base_shifts, warm_tint, cool_tint, ghost_dx)):
-            pc_shift = _shift_xy(g, ch_rel, b_shift, 0.0, f'Mosh prism {idx}') if b_shift != 0.0 else ch_rel
-            pc = _lerp(g, ch_rel, pc_shift, prism_zone) if b_shift != 0.0 else ch_rel
-            flared = g.clamp01(g.op('MULTIPLY', g.op('MULTIPLY', pc, g.op('SUBTRACT', 1.0, g.op('MULTIPLY', flare_l, wt))),
-                                    g.op('SUBTRACT', 1.0, g.op('MULTIPLY', flare_r, ct))))
-            smeared = g.clamp01(g.op('MULTIPLY', g.op('MULTIPLY', flared, g.op('SUBTRACT', 1.0, g.op('MULTIPLY', sm_l, wt))),
-                                     g.op('SUBTRACT', 1.0, g.op('MULTIPLY', sm_r, ct))))
+    out_chans = []
+    for idx, (ch_rel, b_shift, wt, ct) in enumerate(zip(c_rel, base_shifts, warm_tint, cool_tint)):
+        pc = _shift_xy(g, ch_rel, b_shift, 0.0, f'Prism base {idx}') if b_shift != 0.0 else ch_rel
+        flared = g.clamp01(g.op('MULTIPLY', g.op('MULTIPLY', pc, g.op('SUBTRACT', 1.0, g.op('MULTIPLY', flare_l, wt))),
+                                g.op('SUBTRACT', 1.0, g.op('MULTIPLY', flare_r, ct))))
+        t_ul = _shift_xy(g, ch_rel, g.op('MULTIPLY', cs, -1.0), g.op('MULTIPLY', cs, 0.50), f'Smear UL {idx}')
+        t_hl = _shift_xy(g, ch_rel, g.op('MULTIPLY', cs, -0.55), 0.0, f'Smear HL {idx}')
+        t_hr = _shift_xy(g, ch_rel, g.op('MULTIPLY', cs, 0.65), 0.0, f'Smear HR {idx}')
+        echo = g.op('ADD', g.op('MULTIPLY', t_ul, 0.40),
+                    g.op('ADD', g.op('MULTIPLY', t_hl, 0.35), g.op('MULTIPLY', t_hr, 0.25)))
+        prism_smear = _lerp(g, flared, g.op('MINIMUM', flared, echo), sm_w)
+        flashed = _lerp(g, prism_smear, g.op('SUBTRACT', 1.0, prism_smear), inv_f)
+        out_chans.append(_lerp(g, (r_in, g_in, b_in)[idx], flashed, mix))
 
-            t_gh = _shift_xy(g, ch_rel, g.op('MULTIPLY', cs, gdx), g.op('MULTIPLY', cs, 0.42), f'Mosh ghost {idx}')
-            ghosted = _lerp(g, smeared, g.op('MINIMUM', smeared, t_gh), ghost_w)
-            out_chans.append(_lerp(g, (r_in, g_in, b_in)[idx], ghosted, mix))
+    out_a = _lerp(g, a_in, a_w, mix)
+    return _premul(g, out_chans[0], out_chans[1], out_chans[2], out_a)
 
-        out_a = _lerp(g, a_in, a_w, mix)
-        return _premul(g, out_chans[0], out_chans[1], out_chans[2], out_a)
 
-    return _comp_group('blender2dkits.photomosh', 1, params, build)
+def ensure_ionization_group(ext=False):
+    """Return the versioned ``blender2dkits.ionization`` compositor node group (v2: wide-scale nebula guard).
+
+    ext=True: ``blender2dkits.ionization_ext``, the same maths with the look constants as inputs (`Scale`, the warm / cool
+    fringe colours, `Lift Level`, `Shadow Level`, `Ink Threshold`). Its defaults are the original look; `fx.ionization` uses it
+    only when one of those parameters is changed, so the original group and its renders stay as they were."""
+    if ext:
+        return _comp_group('blender2dkits.ionization_ext', 1, _ION_PARAMS + _ext_params(_ION_DEFAULTS),
+                           lambda g, img, i: _ionization_build(g, img, i, True))
+    return _comp_group('blender2dkits.ionization', 2, _ION_PARAMS, lambda g, img, i: _ionization_build(g, img, i, False))
+
+
+_MOSH_PARAMS = (
+    ('Intensity', 1.0, 0.0, 4.0),
+    ('Chroma Shift', 13.0, -200.0, 200.0),
+    ('Glass Translucent', 0.72, 0.0, 1.0),
+    ('Relief', 1.2, 0.0, 4.0),
+    ('Wobble', 4.0, 0.0, 200.0),
+    ('Scan Shear', 4.5, 0.0, 200.0),
+    ('Smear', 0.60, 0.0, 1.0),
+    ('Ghost Mix', 0.32, 0.0, 1.0),
+    ('Seed', 0.0, -1e6, 1e6),
+    ('Evolution', 0.0, -1e6, 1e6),
+    ('Mix', 1.0, 0.0, 1.0),
+)
+
+
+def _photomosh_build(g, img, i, ext):
+    amp = g.op('MAXIMUM', i['Intensity'], 0.0)
+    amp01 = g.clamp01(amp)
+    mix = g.clamp01(i['Mix'])
+    r_in, g_in, b_in, a_in = _straight(g, img)
+    if ext:
+        S, warm_tint, cool_tint, lift, shadow, ink_thr = _ext_unpack(g, i)
+        smear_thr = g.op('ADD', ink_thr, 0.10)
+    else:
+        S, warm_tint, cool_tint, lift, shadow, ink_thr = _Px(g), (0.0, 0.54, 0.94), (0.88, 0.26, 0.0), 0.82, 0.04, 0.32
+        smear_thr = 0.42
+
+    # Layer (d): smooth liquid wave wobble + 3px horizontal scanline cracks
+    r_w, g_w, b_w, a_w, lum, wob_x, wob_y, sin_y, warped_img = _liquid_scan_warp(
+        g, img, amp, i['Wobble'], i['Scan Shear'], i['Seed'], i['Evolution'], 'Mosh', S)
+
+    # Tight edge bevel gradients + 3-way scale/sharpness mask (protects grids & nebula smoke)
+    gx, gy, grad_mag, dark_bev, spec_bev = _directional_relief(g, lum, i['Relief'], amp01, 'Mosh relief', S)
+    bold_core, l_wide, sharp_gate = _stroke_scale_mask(g, lum, grad_mag, S)
+
+    # Layer (a): translucent gradient-refracted crystal glass (never opaque flat white cutout)
+    ref_disp = g.node('CompositorNodeDisplace', 'Mosh refract')
+    core.put(g.tree, ref_disp.inputs[0], warped_img)
+    core.put(g.tree, ref_disp.inputs['Displacement'], g._xyz(
+        g.op('ADD', g.op('MULTIPLY', gx, 10.0), g.op('MULTIPLY', wob_x, 0.65)),
+        g.op('ADD', g.op('MULTIPLY', gy, 6.0), g.op('MULTIPLY', wob_y, 0.5))))
+    ref_disp.inputs['Interpolation'].default_value = 'Bilinear'
+    ref_disp.inputs['Extension X'].default_value = 'Extend'
+    ref_disp.inputs['Extension Y'].default_value = 'Extend'
+    r_ref, g_ref, b_ref, _a_ref = _straight(g, ref_disp.outputs[0])
+
+    glass_fac = g.op('MULTIPLY', g.clamp01(i['Glass Translucent']), g.op('MULTIPLY', bold_core, amp01))
+    paper_glow = g.clamp01(g.op('ADD', g.op('ADD', lift, g.op('MULTIPLY', l_wide, 0.14)), g.op('MULTIPLY', sin_y, 0.04)))
+
+    c_rel = []
+    for ch, ch_ref in zip((r_w, g_w, b_w), (r_ref, g_ref, b_ref)):
+        c_glass = _lerp(g, paper_glow, ch_ref, 0.20)
+        ch_h = _lerp(g, ch, c_glass, glass_fac)
+        ch_d = _lerp(g, ch_h, shadow, dark_bev)
+        c_rel.append(g.clamp01(g.op('ADD', ch_d, g.op('MULTIPLY', spec_bev, 0.38))))
+
+    # Layer (b): wide 3-band warm-amber left / cool-cyan-cobalt right prism gated to dark ink/nebula (not gray grids)
+    cs = g.op('MULTIPLY', S(i['Chroma Shift']), amp)
+    ink_drop = g.clamp01(g.op('MULTIPLY', g.op('SUBTRACT', ink_thr, lum), 4.5))
+    not_glass = g.clamp01(g.op('SUBTRACT', 1.0, g.op('MULTIPLY', glass_fac, 1.35)))
+    flare_l, flare_r = _prism_flares(
+        g, ink_drop, cs, amp01, not_glass,
+        ((0.35, 0.08, 0.44), (0.72, -0.06, 0.36), (1.12, 0.03, 0.22)), 0.82, 'Mosh flare')
+
+    prism_zone = g.clamp01(g.op('ADD', g.op('MULTIPLY', g.split_color(_gauss(g, _gray(g, ink_drop), S(6.0)))[0], 1.8), bold_core))
+    cs_base = g.op('MULTIPLY', cs, 0.14)
+    base_shifts = (cs_base, 0.0, g.op('MULTIPLY', cs_base, -1.0))
+
+    # Layer (c): smooth anisotropic 1D horizontal cyan/amber streak smear + subtle upper-left chromatic ghost
+    sm_sigma_x = g.op('MAXIMUM', g.op('MULTIPLY', g.op('ABSOLUTE', cs), 0.60), S(0.5))
+    smear_src = g.clamp01(g.op('MULTIPLY', g.op('SUBTRACT', smear_thr, lum), 3.4))
+    sm_band = g.split_color(blur.gaussian(g.tree, _gray(g, smear_src), sm_sigma_x, S(0.75)))[0]
+    sm_w = g.op('MULTIPLY', g.clamp01(i['Smear']), g.op('MULTIPLY', g.op('MULTIPLY', amp01, not_glass), 1.35))
+    sm_l = g.clamp01(g.op('MULTIPLY', _shift_xy(g, sm_band, g.op('MULTIPLY', cs, -0.58), 0.0, 'Mosh smear L'), sm_w))
+    sm_r = g.clamp01(g.op('MULTIPLY', _shift_xy(g, sm_band, g.op('MULTIPLY', cs, 0.58), 0.0, 'Mosh smear R'), sm_w))
+
+    ghost_w = g.op('MULTIPLY', g.clamp01(i['Ghost Mix']),
+                   g.op('MULTIPLY', amp01, g.op('MULTIPLY', not_glass, g.op('ADD', 0.45, g.op('MULTIPLY', sharp_gate, 0.55)))))
+    ghost_dx = (-0.95, -0.82, -0.70)
+
+    out_chans = []
+    for idx, (ch_rel, b_shift, wt, ct, gdx) in enumerate(zip(c_rel, base_shifts, warm_tint, cool_tint, ghost_dx)):
+        pc_shift = _shift_xy(g, ch_rel, b_shift, 0.0, f'Mosh prism {idx}') if b_shift != 0.0 else ch_rel
+        pc = _lerp(g, ch_rel, pc_shift, prism_zone) if b_shift != 0.0 else ch_rel
+        flared = g.clamp01(g.op('MULTIPLY', g.op('MULTIPLY', pc, g.op('SUBTRACT', 1.0, g.op('MULTIPLY', flare_l, wt))),
+                                g.op('SUBTRACT', 1.0, g.op('MULTIPLY', flare_r, ct))))
+        smeared = g.clamp01(g.op('MULTIPLY', g.op('MULTIPLY', flared, g.op('SUBTRACT', 1.0, g.op('MULTIPLY', sm_l, wt))),
+                                 g.op('SUBTRACT', 1.0, g.op('MULTIPLY', sm_r, ct))))
+
+        t_gh = _shift_xy(g, ch_rel, g.op('MULTIPLY', cs, gdx), g.op('MULTIPLY', cs, 0.42), f'Mosh ghost {idx}')
+        ghosted = _lerp(g, smeared, g.op('MINIMUM', smeared, t_gh), ghost_w)
+        out_chans.append(_lerp(g, (r_in, g_in, b_in)[idx], ghosted, mix))
+
+    out_a = _lerp(g, a_in, a_w, mix)
+    return _premul(g, out_chans[0], out_chans[1], out_chans[2], out_a)
+
+
+def ensure_photomosh_group(ext=False):
+    """Return the versioned ``blender2dkits.photomosh`` compositor node group. ext=True: ``blender2dkits.photomosh_ext``, the
+    same maths with `Scale`, the warm / cool fringe colours, `Lift Level` (glass brightness), `Shadow Level` and `Ink Threshold`
+    as inputs (defaults = the original look; `fx.photomosh` uses it only when one of them is changed)."""
+    if ext:
+        return _comp_group('blender2dkits.photomosh_ext', 1, _MOSH_PARAMS + _ext_params(_MOSH_DEFAULTS),
+                           lambda g, img, i: _photomosh_build(g, img, i, True))
+    return _comp_group('blender2dkits.photomosh', 1, _MOSH_PARAMS, lambda g, img, i: _photomosh_build(g, img, i, False))
+
+
+def _ext_wanted(p, d):
+    """True when a look parameter differs from the preset `d` (or is keyed): then the `_ext` group is needed."""
+    for k, v in d.items():
+        pv = p[k]
+        if isinstance(v, tuple):
+            if any(abs(x - y) > 1e-9 for x, y in zip(pv[:3], v[:3])):
+                return True
+        elif not _num(pv) or abs(pv - v) > 1e-9:
+            return True
+    return False
+
+
+def _ext_inputs(g, n, p):
+    for sock, key in _EXT_KEYS:
+        core.put(g.tree, n.inputs[sock], p[key])
+    for nm, key in (('Warm', 'warm_color'), ('Cool', 'cool_color')):
+        for c, v in zip('RGB', p[key][:3]):
+            n.inputs[f'{nm} {c}'].default_value = float(v)
+
+
+def _look_factory(defaults, names):
+    """Factory of ionization / photomosh: positional args by `names`, `warm_color` / `cool_color` None = the preset colour,
+    `scale` 'auto' resolved against the current scene."""
+    def factory(*args, **kw):
+        out = dict(kw)
+        out.update(zip(names, args))
+        for k in ('warm_color', 'cool_color'):
+            out[k] = _col(out.get(k), defaults[k])
+        out['scale'] = _scale_p(out.get('scale', 1.0))
+        return out
+    return factory
 
 
 @register('ionization', 'comp',
@@ -941,14 +1145,30 @@ def ensure_photomosh_group():
            Param('flash_invert', 0.0, '', (0.0, 1.0), 'flash-cut luminance inversion mix (0..1)'),
            Param('seed', 0.0, '', (None, None), 'noise seed selecting wave and scan-shear pattern'),
            Param('evolution', 0.0, 'deg', (None, None), 'noise phase evolution in degrees (key it to animate)'),
-           Param('mix', 1.0, '', (0.0, 1.0), 'effect mix (0 = off, 1 = full)')],
-          'Optical glass relief emboss, multi-scale thick-stroke hollowing, liquid wobble, horizontal scan shear and warm-orange/cold-cyan prism smear (`blender2dkits.ionization` group).')
+           Param('mix', 1.0, '', (0.0, 1.0), 'effect mix (0 = off, 1 = full)'),
+           Param('warm_color', _ION_DEFAULTS['warm_color'], '', (None, None), 'colour of the left (warm) fringe / flare (static); '
+                 'default orange. The group absorbs 1 - colour per channel', keyable=False, type='color'),
+           Param('cool_color', _ION_DEFAULTS['cool_color'], '', (None, None), 'colour of the right (cool) fringe / flare (static); '
+                 'default cyan', keyable=False, type='color'),
+           Param('lift_level', 0.96, '', (0.0, 1.0), 'brightness the hollowed stroke interiors are lifted to (0.96 = near white). '
+                 'On a dark picture lower it so the glass is not a white hole'),
+           Param('shadow_level', 0.03, '', (0.0, 1.0), 'brightness of the dark relief wall (0.03 = near black)'),
+           Param('ink_threshold', 0.45, '', (0.0, 1.0), 'luma below which a pixel counts as ink and throws the prism flares: '
+                 'ink = clamp((ink_threshold - L) * 3.6)'),
+           Param('scale', 1.0, '', (0.01, 100.0), "px multiplier for every px value and constant (wave periods, shear band, "
+                 "blur sigmas, shifts, chroma_shift, wobble, scan_shear); 'auto' = max(W, H) / 1920")],
+          'Optical glass relief emboss, multi-scale thick-stroke hollowing, liquid wobble, horizontal scan shear and warm-orange/cold-cyan prism smear (`blender2dkits.ionization` group; '
+          'a changed warm_color / cool_color / lift_level / shadow_level / ink_threshold / scale uses `blender2dkits.ionization_ext`, same maths with those as inputs).',
+          factory=_look_factory(_ION_DEFAULTS, ('intensity', 'chroma_shift', 'hollow', 'relief', 'wobble', 'scan_shear', 'smear', 'flash_invert', 'seed', 'evolution', 'mix', 'warm_color', 'cool_color', 'lift_level', 'shadow_level', 'ink_threshold', 'scale')))
 def _ionization_fx(g, img, p, ctx):
     if _static_zero(p['mix']) or (_static_zero(p['intensity']) and _static_zero(p['flash_invert'])):
         return img
     n = g.node('CompositorNodeGroup', 'Ionization')
-    n.node_tree = ensure_ionization_group()
+    ext = _ext_wanted(p, _ION_DEFAULTS)
+    n.node_tree = ensure_ionization_group(ext)
     core.put(g.tree, n.inputs['Image'], img)
+    if ext:
+        _ext_inputs(g, n, p)
     for key, sock in (('intensity', 'Intensity'), ('chroma_shift', 'Chroma Shift'), ('hollow', 'Hollow'),
                       ('relief', 'Relief'), ('wobble', 'Wobble'), ('scan_shear', 'Scan Shear'),
                       ('smear', 'Smear'), ('flash_invert', 'Flash Invert'), ('seed', 'Seed'),
@@ -968,14 +1188,30 @@ def _ionization_fx(g, img, p, ctx):
            Param('ghost_mix', 0.32, '', (0.0, 1.0), 'upper-left chromatic double-echo ghost mix'),
            Param('seed', 0.0, '', (None, None), 'noise seed selecting wave and scan-shear pattern'),
            Param('evolution', 0.0, 'deg', (None, None), 'noise phase evolution in degrees (key it to animate)'),
-           Param('mix', 1.0, '', (0.0, 1.0), 'effect mix (0 = off, 1 = full)')],
-          'Optical photomosh stack combining liquid/scan warp, translucent gradient-refracted glass relief, wide 3-layer warm/cool rainbow prism, horizontal color smear and diagonal ghost (`blender2dkits.photomosh` group).')
+           Param('mix', 1.0, '', (0.0, 1.0), 'effect mix (0 = off, 1 = full)'),
+           Param('warm_color', _MOSH_DEFAULTS['warm_color'], '', (None, None), 'colour of the left (warm) prism bands and smear '
+                 '(static); default amber. The group absorbs 1 - colour per channel', keyable=False, type='color'),
+           Param('cool_color', _MOSH_DEFAULTS['cool_color'], '', (None, None), 'colour of the right (cool) prism bands and smear '
+                 '(static); default cyan-cobalt', keyable=False, type='color'),
+           Param('lift_level', 0.82, '', (0.0, 1.0), 'base brightness of the glass fill inside the isolated strokes '
+                 '(paper_glow = lift_level + 0.14 L_wide + 0.04 sin)'),
+           Param('shadow_level', 0.04, '', (0.0, 1.0), 'brightness of the dark relief wall (0.04 = near black)'),
+           Param('ink_threshold', 0.32, '', (0.0, 1.0), 'luma below which a pixel counts as ink and throws prism flares '
+                 '(smear threshold = this + 0.10)'),
+           Param('scale', 1.0, '', (0.01, 100.0), "px multiplier for every px value and constant (wave periods, shear band, "
+                 "blur sigmas, shifts, chroma_shift, wobble, scan_shear); 'auto' = max(W, H) / 1920")],
+          'Optical photomosh stack combining liquid/scan warp, translucent gradient-refracted glass relief, wide 3-layer warm/cool rainbow prism, horizontal color smear and diagonal ghost (`blender2dkits.photomosh` group; '
+          'a changed warm_color / cool_color / lift_level / shadow_level / ink_threshold / scale uses `blender2dkits.photomosh_ext`).',
+          factory=_look_factory(_MOSH_DEFAULTS, ('intensity', 'chroma_shift', 'glass_translucent', 'relief', 'wobble', 'scan_shear', 'smear', 'ghost_mix', 'seed', 'evolution', 'mix', 'warm_color', 'cool_color', 'lift_level', 'shadow_level', 'ink_threshold', 'scale')))
 def _photomosh_fx(g, img, p, ctx):
     if _static_zero(p['mix']) or _static_zero(p['intensity']):
         return img
     n = g.node('CompositorNodeGroup', 'Photomosh')
-    n.node_tree = ensure_photomosh_group()
+    ext = _ext_wanted(p, _MOSH_DEFAULTS)
+    n.node_tree = ensure_photomosh_group(ext)
     core.put(g.tree, n.inputs['Image'], img)
+    if ext:
+        _ext_inputs(g, n, p)
     for key, sock in (('intensity', 'Intensity'), ('chroma_shift', 'Chroma Shift'),
                       ('glass_translucent', 'Glass Translucent'), ('relief', 'Relief'), ('wobble', 'Wobble'),
                       ('scan_shear', 'Scan Shear'), ('smear', 'Smear'), ('ghost_mix', 'Ghost Mix'),

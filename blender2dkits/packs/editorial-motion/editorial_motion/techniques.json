@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "id": "editorial_motion",
+  "ink_roles": {"orange":"accent","red":"accent","yellow":"highlight","blue":"secondary","gray":"shadow","dark":"ground","black":"ground","near black":"ground","inherit":"inherit"},
   "primitives": {
     "onset": {
       "title":"提取声音起音候选", "backend":{"kind":"kit","target":"audio.onsets"},
@@ -44,7 +45,7 @@
     "patch": {
       "title": "以色块建立重心",
       "backend": {"kind":"kit","target":"core.color_layer"},
-      "parameters": {"ink":{"type":"string","unit":"label","default":"orange"},"shape":{"type":"string","unit":"label","default":"bar"}},
+      "parameters": {"ink":{"type":"string","unit":"label","default":"orange","source_default":true,"description":"原片取值（《All These Nights》里观察到的颜色标签），不是通用默认；新作品请经 plan(palette=...) 映射到自己的色板"},"shape":{"type":"string","unit":"label","default":"bar"}},
       "check": "按色相量面积和质心，比较入画前后重心的变化。",
       "inputs": ["contour_or_rect","palette"],
       "output": "ink_layer",
@@ -54,7 +55,7 @@
     "stroke": {
       "title": "沿路径显露线条",
       "backend": {"kind":"kit","target":"shape.key_trim"},
-      "parameters": {"direction":{"type":"string","unit":"label","default":"forward"},"ink":{"type":"string","unit":"label","default":"inherit"}},
+      "parameters": {"direction":{"type":"string","unit":"label","default":"forward"},"ink":{"type":"string","unit":"label","default":"inherit","source_default":true,"description":"原片取值（《All These Nights》里观察到的颜色标签），不是通用默认；新作品请经 plan(palette=...) 映射到自己的色板"}},
       "check": "比较露出长度及笔端位置，检查行进方向。",
       "inputs": ["path_layer","trim_keys"],
       "output": "trimmed_path",
@@ -90,11 +91,11 @@
     "wipe": {
       "title": "随字行展开局部窗口",
       "backend": {"kind":"adapter","target":"editorial_motion.reveal_word"},
-      "parameters": {"direction":{"type":"string","unit":"label","default":"left-to-right","choices":["left-to-right"]}},
+      "parameters": {"direction":{"type":"string","unit":"label","default":"left-to-right","choices":["left-to-right","right-to-left","top-to-bottom","bottom-to-top"]},"curve":{"type":"string","unit":"label","default":"ease-out"}},
       "check": "按行统计深色像素首次达到最终墨量 95% 的帧。",
       "inputs": ["layer","rect_px","frame_interval"],
       "output": "animated_mask",
-      "recipe": "矩形随层移动，左边固定，宽度从零增到字框宽。"
+      "recipe": "矩形随层移动，起始边固定，沿 direction 的尺寸从零增到字框尺寸；默认左边固定、向右展开，曲线默认 ease-out，可改。"
     },
     "track": {
       "title": "按独立行框还原收束",
@@ -117,7 +118,7 @@
     "arc": {
       "title": "用断开的弧围住词组",
       "backend": {"kind":"kit","target":"shape.path_layer"},
-      "parameters": {"ink":{"type":"string","unit":"label","default":"orange"}},
+      "parameters": {"ink":{"type":"string","unit":"label","default":"orange","source_default":true,"description":"原片取值（《All These Nights》里观察到的颜色标签），不是通用默认；新作品请经 plan(palette=...) 映射到自己的色板"}},
       "check": "检查两弧之间的空隙及被框文字的留白。",
       "inputs": ["path_commands","stroke_px"],
       "output": "path_layer",
@@ -180,7 +181,7 @@
     "shadow": {
       "title": "让投影与主体分离",
       "backend": {"kind":"kit","target":"core.poly_layer"},
-      "parameters": {"ink":{"type":"string","unit":"label","default":"gray"}},
+      "parameters": {"ink":{"type":"string","unit":"label","default":"gray","source_default":true,"description":"原片取值（《All These Nights》里观察到的颜色标签），不是通用默认；新作品请经 plan(palette=...) 映射到自己的色板"}},
       "check": "测量卡底到投影的间距与投影轮廓。",
       "inputs": ["shadow_corners","floor"],
       "output": "shadow_layer",

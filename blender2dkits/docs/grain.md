@@ -7,9 +7,38 @@ from blender2dkits import core, grain
 grain.set_cache_dir('out/grain')      # optional, see Cache
 core.new_scene('demo', 1, 60, 1920, 1080)
 core.color_layer('bg', (0, 0, 1920, 1080), '#406080', z=1)
+# a grain over the whole picture: sRGB noise, overlay, low opacity (see "Brightness" below for why sRGB)
 grain.grain_layer('grain', (0, 0, 1920, 1080), 0.8, num_octaves=3, seed=4, type='fractalNoise',
-                  monochrome=True, alpha=1.0, z=50, opacity=0.12, blend='overlay', animate=2)
+                  color_interpolation='sRGB', monochrome=True, alpha=1.0, z=50, opacity=0.08, blend='overlay', animate=2)
+# or only on one object: give the layer the object's rect (and a mask / matte for its exact shape), and tint it
+grain.grain_layer('grain_card', (400, 200, 600, 400), 0.8, num_octaves=3, seed=4, type='fractalNoise',
+                  color_interpolation='sRGB', monochrome=True, alpha=1.0, tint='#9fd0ff', z=51, opacity=0.1, blend='soft-light')
 ```
+
+**What it changes, and the picture's main colour.** The grain is brightness noise: a grey overlay at 0.05-0.2 changes no hue. A
+monochrome grain is neutral grey, and an RGBA grain (`monochrome=False`) adds coloured specks of random hue, which looks
+wrong on a one-colour picture. `tint=` multiplies the grain colour (`(r, g, b)` / a colour string, CSS sRGB): take the picture's
+main colour (a pale-blue `#9fd0ff` on a blue picture) so the grain is a lighter or darker version of it. Put the layer over the part that
+should be grainy (a rect, mask or matte), not over the whole frame, unless the whole frame is the film.
+
+**Separable parts**: the noise field (`base_frequency`, `num_octaves`, `type`, `seed`) is independent of the display (`monochrome`, `alpha`, `tint`,
+`blend`, `opacity`) and of the animation (`animate`).
+
+## Brightness: `linearRGB` + overlay
+The noise lives in `color-interpolation-filters`, default `linearRGB`: the 0..1 noise values are taken as linear light and
+encoded to sRGB, so the default output is much brighter than the raw noise (measured on a 256 x 256 monochrome fractalNoise, base
+frequency 0.8, 3 octaves: mean code value **186**; with `'sRGB'` it is **127**). A grey of mean 186 is above the mid grey 128 that
+overlay leaves unchanged, so the **default grain on `overlay` lifts the picture**. Measured, `overlay` at opacity 0.12 over flat colours:
+
+| below (sRGB code) | `linearRGB` grain (default) | `'sRGB'` grain |
+|---|---|---|
+| 51 (dark) | 53.8 | 51.0 |
+| 128 (mid grey) | 135.0 | 128.0 |
+| 204 (light) | 206.8 | 204.0 |
+
+To get grain that adds detail without moving the average brightness, pass `color_interpolation='sRGB'` (mean 127), or keep the default
+and lower the opacity, or use `soft-light` / `'normal'` at a low opacity and accept the lift. The default stays `'linearRGB'`
+because that is what an SVG filter gives (and what the librsvg comparison below reproduces).
 
 ## `turbulence(width, height, base_frequency, num_octaves=1, seed=0, type='turbulence', stitch_tiles=False, color_interpolation='linearRGB', origin=(0, 0), tile=None, sample_offset=0.0, emulate_8bit=False)`
 Float RGBA array `[height, width, 4]`, straight (not premultiplied), 0..1 as displayed. Pure numpy, no Blender needed.
@@ -37,12 +66,15 @@ octave), the stitch frequency adjustment and wrap update per octave, `colorValue
 `field(...)` = `turbulence` as the layer shows it: `uint8 [h, w, 4]`; adds `monochrome` (R channel copied to G and B) and `alpha`
 (a constant replaces the noise alpha).
 
-## `grain_layer(name, rect, base_frequency, ..., monochrome=False, alpha=None, animate=None, z=1, opacity=1, blend='normal', effects=None, collection=None, blur=None, soft=None, pixelate=None)`
+## `grain_layer(name, rect, base_frequency, ..., monochrome=False, alpha=None, tint=None, animate=None, z=1, opacity=1, blend='normal', effects=None, collection=None, blur=None, soft=None, pixelate=None)`
 Returns a `core.Layer`. The noise is baked 1:1 to an 8-bit RGBA PNG (`rect` width and height must be whole px) and shown on an
 image plane through `core.image_layer`, so z, opacity, blend (all 16 CSS modes), `effects=` (fx stack), blur, masks
 (`mask.add_mask`), groups, mattes, `key_opacity`, `show`, `key_position` all work as for any layer. The noise coordinates are
 layer-local px (user space = `origin` + pixel index), so moving the rect does not change the pattern.
 
+- `tint=None` (default: no change). A colour (`'#9fd0ff'`, `(r, g, b)`, `rgba()`): the grain RGB is multiplied by it after `monochrome`,
+  so a grey grain takes the tint's colour and gets darker (a mid-grey tint halves the lightness). The tint is part of the cache file name and the
+  `k2d_source` JSON only when given, so existing layers keep their files. `grain.field(..., tint=)` gives the same pixels as numpy.
 - `monochrome=True`: grey grain from the R channel. `alpha=1.0`: opaque. The usual grain overlay is monochrome, alpha 1,
   `blend='overlay'` or `'soft-light'`, opacity 0.05-0.2. Without them the layer is the raw feTurbulence RGBA (noise alpha).
 - `animate`: film grain. `animate=N` re-seeds every N scene frames; `animate=dict(every=N, start=frame, seed_step=1)`: block
@@ -83,6 +115,7 @@ Skia implementation uses f32 and may differ from librsvg by the same kind of one
 
 ## Test
 `python tools/run.py tests/grain/run.py` (needs Node and sharp, as the raster text engine does): the librsvg comparison above,
-the Blender layer against numpy (over black, over white for alpha, overlay at 0.5 over a gradient vs the W3C formula), animate
+the Blender layer against numpy (over black, over white for alpha, overlay at 0.5 over a gradient vs the W3C formula), `tint` (field,
+layer = field, readback, untinted layer has no `tint` key), the overlay level of linearRGB vs sRGB grain (135.0 vs 128.0 on mid grey), animate
 (`every=2`, and `every=3, start=2, seed_step=5`: frames show the expected seeds), `effects=`, rect mask, group opacity (static and
 keyed), save + fresh-Blender reopen (identical renders), readback kind / source.

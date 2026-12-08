@@ -7,7 +7,10 @@ Inner Shadow, Twirl, Offset, Camera Lens Blur, and Resolve Tilt-Shift Blur, Lens
 
 ```python
 from blender2dkits import core, fx, stylefx          # importing stylefx registers the effects
-L = core.image_layer("logo", path, rect, effects=[fx.simple_choker(2), fx.bevel_alpha(3, -60), fx.inner_shadow(5, 120, 8)])
+# a logo (a layer with its own alpha) keeps its shape; the colours below come from a pale-blue picture
+L = core.image_layer("logo", path, rect, effects=[fx.simple_choker(2),
+                                                  fx.bevel_alpha(3, -60, color="#ffffff", intensity=0.3, shadow_color="#2a5d9f"),
+                                                  fx.inner_shadow(5, 120, 8, color="#17406f", opacity=40)])
 fx.add(L, fx.twirl(angle=0, radius=300))
 h = fx.of(L)[3]
 h.key("angle", 0, 1, curve="ease-in-out"); h.key("angle", 180, 30)
@@ -28,6 +31,41 @@ h.key("angle", 0, 1, curve="ease-in-out"); h.key("angle", 180, 30)
 | `edge_hollow` | Sobel ink outline with interior cutout | Sobel Filter, Blur, Interior Lift (`blender2dkits.edge_hollow`) |
 | `ionization` | Optical relief emboss, stroke hollow & flash cut | Liquid/Scan Warp, 2-Scale Gate, Bevel + Prism (`blender2dkits.ionization`) |
 | `photomosh` | 4-layer translucent prism, smear & echo stack | Liquid/Scan Warp, Gradient Refract, 3-Tap Prism + Ghost (`blender2dkits.photomosh`) |
+
+## What each effect changes, and matching it to the picture
+
+Most of these effects only move or hollow pixels. The ones that **add or choose a colour** are listed here; every default colour
+below is the source shot's (neutral black / white, warm amber, cool cyan), not yours. Pass the picture's own colours.
+
+| effect | what it changes | colour parameters (default) | on a bright, cool (pale blue) picture |
+|---|---|---|---|
+| `find_edges` | replaces the picture by lines | `line_color` / `paper_color` (default: the picture's per-channel edge, black on white) | `line_color="#1f4f8a", paper_color="#eaf4ff"`, or `paper_color="#ffffff00"` for lines only |
+| `bevel_alpha` | adds a highlight and a shade along the alpha edge | `color` highlight (white), `shadow_color` (black) | highlight `#ffffff`, `shadow_color="#2a5d9f"` so the shade is a deep blue, not grey-black |
+| `scanlines` | lightens or darkens periodic stripes | `mode` (`'darken'`), `color` (black / white by mode) | `mode="darken", color="#2a5d9f", depth=0.15`; `mode="lighten"` with `color="#ffffff"` on a dark picture |
+| `edge_hollow` | lifts dark interiors toward paper and inks the edges | `hollow_color` (0.95 grey), `outline_color` (near black), `dark_level` (0.50) | `hollow_color="#eaf4ff", outline_color="#17406f"` |
+| `ionization` | recolours the stroke edges with a warm and a cool halo, lifts hollowed strokes to near white | `warm_color` (amber `#ff851a`), `cool_color` (cyan `#26bfff`), `lift_level` (0.96), `shadow_level` (0.03) | `warm_color="#9fd0ff", cool_color="#2a5d9f"` (both blue family), or lower `chroma_shift`; `lift_level` near the paper's luma |
+| `photomosh` | the same, as a four-layer prism with smear and echo | `warm_color` (`#ff7510`), `cool_color` (`#1fbdff`), `lift_level` (0.82), `shadow_level` (0.04) | as `ionization`; the warm halo is the part that looks foreign on a blue picture |
+
+The matching rule: take the picture's main colour, use it (or a lighter / darker step of it) for the new colour, and keep the neutral
+ends (`black`, `white`) where the picture itself has them. The effects do not read the picture's colours.
+
+**Separable sub-effects** (each of these can be used alone by setting the rest to 0 / neutral; a neutral setting builds no nodes):
+
+- `ionization`: warp = `wobble` + `scan_shear`; hollow = `hollow` (+ `lift_level`, `ink_threshold`); relief = `relief` (+ `shadow_level`); prism = `chroma_shift` (+ `warm_color`, `cool_color`); echo = `smear`; flash = `flash_invert`. `intensity` scales all of them, `mix` blends the result.
+- `photomosh`: layer (a) glass = `glass_translucent`; (b) relief = `relief` and prism = `chroma_shift`; (c) smear = `smear`, ghost = `ghost_mix`; (d) wobble = `wobble` and `scan_shear`. The chromatic dispersion alone is `intensity=1` with `glass_translucent=0, relief=0, wobble=0, scan_shear=0, smear=0, ghost_mix=0` and a `chroma_shift`.
+- `edge_hollow`: the outline (`outline_mix`, `outline_color`, `stroke_width`), the interior lift (`hollow`, `hollow_color`, `dark_level`) and the colour fringe (`chroma_split`) are independent (`hollow=0` = outline only, `outline_mix=0` = lift only).
+- `bevel_alpha`: highlight (`color`) and shade (`shadow_color`) share one lighting model; set `shadow_color` to the paper's colour to see only the highlight.
+- `scanlines`: stripe shape (`waveform`, `period_px`, `angle`, `phase`) and strength (`depth`, `mix`) and colour (`mode`, `color`) are independent.
+
+## `scale`: pixel constants that follow the frame size
+
+The tuned px values (stroke widths, wave periods, shear bands, blur sigmas, chroma spans) assume about a 1920 px wide frame. `scale`
+(on `scanlines`, `edge_hollow`, `ionization`, `photomosh`) multiplies **all** of them (parameters and built-in constants). `scale=1.0` (default) is
+exactly the old behaviour; `scale='auto'` (or `None`) is `max(W, H) / 1920` of the current scene when the effect is made (stored as a
+number, so build the effect after `core.new_scene`); a number is used as is. `stylefx.resolve_scale(scale, w=None, h=None)` returns it, and
+`stylefx.SCALE_REF_PX = 1920.0` is the reference width. (`tracefx` has its own `resolve_scale` with a different reference; the two are
+not the same number.) Tested: `ionization` / `photomosh` with `scale=2` on a 2x frame match the 1x render (mean error 1.7 / 0.5 code values,
+against 11.7 / 11.5 without it). `scale` is not on `roughen_edges`, `bevel_alpha`, `inner_shadow`, `find_edges`.
 
 Conventions, as in `docs/distortfx.md`:
 
@@ -51,7 +89,7 @@ Conventions, as in `docs/distortfx.md`:
 | Bokeh Blur | `Size` = kernel radius in px (Size 10 spreads a dot over 21-22 px). A **linked** per-pixel `Size` gives a true variable-size blur. The `Mask` input is not a size factor: any value above 0 blurs fully, 0 keeps the pixel. |
 | Translate, Extension 'Repeat' | wraps the content around the frame, also after resampling onto the frame grid. |
 
-## `find_edges(invert=False, blend=0, kernel='sobel')`
+## `find_edges(invert=False, blend=0, kernel='sobel', line_color=None, paper_color=None)`
 
 AE Find Edges. The Filter node runs on the straight colour, per channel; `e` is its raw response.
 
@@ -60,9 +98,11 @@ AE Find Edges. The Filter node runs on the straight colour, per channel; `e` is 
 | `invert` | Invert | 0 (AE default): `out = 1 - e`, dark coloured lines on white. 1: `out = e`, bright lines on black |
 | `blend` % | Blend With Original | `lerp(out, original, blend / 100)` |
 | `kernel` | (none) | 0 `'sobel'` (default), 1 `'prewitt'`, 2 `'kirsch'`, 3 `'laplace'` |
+| `line_color`, `paper_color` | (none) | static colours (CSS sRGB, alpha allowed). With either one given the line strength is `e = max(e_r, e_g, e_b)` (clamped 0..1) and `out = lerp(paper, line, e)`, alpha `a * lerp(paper.a, line.a, e)`; a missing one defaults to black on white (`invert=0`) or white on black (`invert=1`). `paper_color="#ffffff00"` gives lines on transparent, so the effect can sit on a layer over the picture. With neither given the per-channel result above is unchanged |
 
 `out` is clamped to 0..1. Alpha is unchanged. Resolve Edge Detect = `find_edges(invert=True, kernel='sobel' | 'prewitt' | 'kirsch')`.
-AE's own line strength is not public; Sobel's raw response is close in look (hard edges give full-contrast lines).
+AE's own line strength is not public; Sobel's raw response is close in look (hard edges give full-contrast lines). The default
+lines are coloured by the picture (per channel); use `line_color` for one ink, `blend` < 100 to keep the picture under it.
 
 ## `roughen_edges(border=8, sharpness=1, scale=100, complexity=2, evolution=0, influence=1, offset=(0, 0))`
 
@@ -94,7 +134,7 @@ matte grows, the new rim takes the colour of the nearest opaque pixels (the prem
 the dilated alpha). Tested: choke 3 / -3 move the edges by exactly 3 px; 1.5 half-covers the edge pixel. Matte Choker's Gray Level
 Softness is not modelled (put `fx.blur` on a group, or use `roughen_edges` sharpness).
 
-## `bevel_alpha(thickness=2, angle=-60, color='white', intensity=0.4)`
+## `bevel_alpha(thickness=2, angle=-60, color='white', intensity=0.4, shadow_color='black')`
 
 AE Bevel Alpha. A lit, raised edge along the alpha.
 
@@ -104,6 +144,7 @@ AE Bevel Alpha. A lit, raised edge along the alpha.
 | `angle` deg | Light Angle | where the light comes from, clockwise from up (-60 = upper left, AE default) |
 | `color` | Light Color | colour of the highlights (static) |
 | `intensity` 0..1 | Light Intensity | 0 = off |
+| `shadow_color` | (none) | colour of the shaded side (static, default black = the old `c * (1 - k)`). Another colour `S`: `c * (1 - k) + S * k` (the shade lerps toward `S`) |
 
 Formula: `b` = blurred alpha; `l = (sin angle, -cos angle)` points to the light; `s = (b(p - sigma l) - b(p + sigma l)) / 0.6827`
 (1 on a straight edge facing the light, -1 facing away). Highlight `h = clamp(s * intensity)` lerps the colour toward the light colour;
@@ -168,7 +209,7 @@ bokeh (default a disc).
 
 ## Scanlines
 
-`fx.scanlines(period_px=6.0, depth=0.25, angle=0.0, phase=0.0, waveform='sine', mix=1.0)`
+`fx.scanlines(period_px=6.0, depth=0.25, angle=0.0, phase=0.0, waveform='sine', mix=1.0, mode='darken', color=None, scale=1.0)`
 
 Adds periodic CRT-style luminance scanlines without blurring edges or altering layer alpha, backed by reusable compositor node group `blender2dkits.scanlines` (`stylefx.ensure_scanlines_group()`, tagged `is_strip_modifier = True` and `allow_usage_in_scene_compositor_effect = True`).
 
@@ -182,22 +223,27 @@ Adds periodic CRT-style luminance scanlines without blurring edges or altering l
 | `phase` | cycles | yes | phase offset (`0.5` shifts stripes by half a period) |
 | `waveform` | static | no | `'sine'`, `'square'`, or `'triangle'` |
 | `mix` | 0..1 | yes | blend factor (`0 = off`) |
+| `mode` | static | no | `'darken'` (default: `c * (1 - depth * trough)`, the stripes pull toward `color`, default black) or `'lighten'` (the stripes pull toward `color`, default white) |
+| `color` | static | no | stripe colour (CSS sRGB). Default black for `'darken'`, white for `'lighten'`. Formula: `out = c * (1 - k) + color * k`, `k = mix * depth * (1 - w)`; alpha untouched |
+| `scale` | | yes | `period_px` multiplier; `'auto'` = `max(W, H) / 1920` |
 
 ```python
 from blender2dkits import core, fx, stylefx
 sc = core.new_scene("scanlines_demo", 1, 24, width=1280, height=720)
-L = core.color_layer("Card", (0, 0, 1280, 720), "#ECECE9", effects=[
-    fx.scanlines(period_px=6.0, depth=0.35, angle=0.0, waveform="sine"),
+# a pale-blue picture; the stripes are a deep blue, light (depth 0.15), on one band of the picture rather than the whole frame
+core.color_layer("Card", (0, 0, 1280, 720), "#bfe3ff", z=1)
+L = core.color_layer("Band", (0, 200, 1280, 320), "#bfe3ff", z=2, effects=[
+    fx.scanlines(period_px=6.0, depth=0.15, angle=0.0, waveform="sine", mode="darken", color="#2a5d9f", scale="auto"),
 ])
 fx.of(L)[0].key("phase", 0.0, 1, curve="linear"); fx.of(L)[0].key("phase", 1.0, 24)
 ```
 
 - **Difference vs `photomosh` / boundaries**: applies purely multiplicative brightness modulation (`1 - depth`) without geometric displacement or color fringing; sub-2 px periods sample without prefiltering so odd non-integer periods shimmer intentionally when animated.
-- **Verification**: `python tools/run.py tests/stylefx/run.py` measures exact 6 px period (`153.0..197.0`, drift `0.00 px`), `phase = 0.5` 3 px inversion, `'square'` plateaus `(100.0, 200.0)`, `angle = 90` column modulation, `depth = 0` / `mix = 0` exact `0` diff, and standalone node group `max diff 0.00`.
+- **Verification**: `python tools/run.py tests/stylefx/run.py` measures exact 6 px period (`153.0..197.0`, drift `0.00 px`), `phase = 0.5` 3 px inversion, `'square'` plateaus `(100.0, 200.0)`, `angle = 90` column modulation, `depth = 0` / `mix = 0` exact `0` diff, and standalone node group `max diff 0.00`. New in v2 (`blender2dkits.scanlines`, sockets `Scale`, `Color R/G/B`): `mode='lighten'`, `color`, `scale` (the period at `scale=2` on a 2x frame equals the 1x render; `'auto'` resolves from the scene).
 
 ## Edge Hollow
 
-`fx.edge_hollow(threshold=0.18, stroke_width=2.0, hollow=0.85, outline_mix=0.9, chroma_split=0.0, mix=1.0)`
+`fx.edge_hollow(threshold=0.18, stroke_width=2.0, hollow=0.85, outline_mix=0.9, chroma_split=0.0, mix=1.0, hollow_color=None, outline_color=None, dark_level=0.50, scale=1.0)`
 
 Extracts Sobel ink contours on high-contrast monochrome/flat graphics and lifts enclosed dark interiors toward paper white, backed by reusable compositor node group `blender2dkits.edge_hollow` (`stylefx.ensure_edge_hollow_group()`, `is_strip_modifier = True`, `allow_usage_in_scene_compositor_effect = True`).
 
@@ -211,21 +257,28 @@ Extracts Sobel ink contours on high-contrast monochrome/flat graphics and lifts 
 | `outline_mix` | 0..1 | yes | dark contour ink opacity along edges |
 | `chroma_split` | px | yes | horizontal R/B separation (`+` shifts R left, B right) |
 | `mix` | 0..1 | yes | effect blend (`0 = off`) |
+| `hollow_color` | static | no | colour the dark interiors are lifted toward (default 0.95 grey, `#f2f2f2`) |
+| `outline_color` | static | no | ink of the edge contours (default `#040404`) |
+| `dark_level` | 0..1 | yes | luma below which an interior counts as dark and is hollowed (default 0.50; the old fixed value) |
+| `scale` | | yes | multiplier for `stroke_width` and `chroma_split`; `'auto'` = `max(W, H) / 1920` |
 
 ```python
-from blender2dkits import core, fx, stylefx
+from blender2dkits import core, fx, stylefx, text
 sc = core.new_scene("edge_hollow_demo", 1, 24, width=1280, height=720)
-L = core.text_layer("Title", "HOLLOW", (140, 260), size=140, color="#1F242F",
-                    effects=[fx.edge_hollow(threshold=0.18, stroke_width=2.0, hollow=0.9, chroma_split=3.0)])
+core.color_layer("Paper", (0, 0, 1280, 720), "#eaf4ff", z=1)                       # a pale-blue picture
+# text.text_layer(name, text, font, size_px, x, y, color, ..., effects=): x, y is the baseline anchor in px
+L = text.text_layer("Title", "HOLLOW", font="Barlow", size_px=140, x=140, y=400, color="#17406f", z=2,
+                    effects=[fx.edge_hollow(threshold=0.18, stroke_width=2.0, hollow=0.9, chroma_split=3.0,
+                                            hollow_color="#eaf4ff", outline_color="#17406f", scale="auto")])
 fx.of(L)[0].key("hollow", 0.0, 1, curve="ease-out"); fx.of(L)[0].key("hollow", 0.9, 12)
 ```
 
 - **Difference vs `ionization` / boundaries**: `edge_hollow` hollows *every* dark interior including large solid blocks and has no liquid wobble or directional bevel; thin sub-2 px lines collapse completely into `edge_mask` and remain solid dark ink. For continuous-tone photos or smoky textures, Sobel triggers across mid-tone gradients (`photomosh` / `ionization` guard those with multi-scale luminance gating).
-- **Verification**: `python tools/run.py tests/stylefx/run.py` measures paper preservation (`max diff 0.0`), ink hollowing (`38.0 -> 211.7`), dark border preservation (`min 7.0`), 4 px chroma fringe (`226.0 vs 4.0`), and standalone group `max diff 0.00`.
+- **Verification**: `python tools/run.py tests/stylefx/run.py` measures paper preservation (`max diff 0.0`), ink hollowing (`38.0 -> 211.7`), dark border preservation (`min 7.0`), 4 px chroma fringe (`226.0 vs 4.0`), and standalone group `max diff 0.00`. New parameters (group v2, sockets `Dark Level`, `Scale`, `Hollow R/G/B`, `Outline R/G/B`; defaults give the v1 pixels): `hollow_color`, `outline_color`, `dark_level`, `scale` are each tested by a pixel change in `tests/stylefx` (and scale equivalence at 2x).
 
 ## Ionization
 
-`fx.ionization(intensity=1.0, chroma_shift=7.0, hollow=0.92, relief=1.0, wobble=3.5, scan_shear=4.0, smear=0.45, flash_invert=0.0, seed=0, evolution=0.0, mix=1.0)`
+`fx.ionization(intensity=1.0, chroma_shift=7.0, hollow=0.92, relief=1.0, wobble=3.5, scan_shear=4.0, smear=0.45, flash_invert=0.0, seed=0, evolution=0.0, mix=1.0, warm_color=(1.0, 0.52, 0.10), cool_color=(0.15, 0.75, 1.0), lift_level=0.96, shadow_level=0.03, ink_threshold=0.45, scale=1.0)`
 
 High-contrast optical glass relief, bright bold-stroke hollowing, and flash-cut luminance inversion (`blender2dkits.ionization` v2, `stylefx.ensure_ionization_group()`, `is_strip_modifier = True`, `allow_usage_in_scene_compositor_effect = True`). Designed specifically for short 1-4 frame flash transitions and peak glitch impulses.
 
@@ -246,21 +299,33 @@ High-contrast optical glass relief, bright bold-stroke hollowing, and flash-cut 
 | `seed` | | yes | noise seed selecting ripple and shear bands |
 | `evolution` | deg | yes | 4D noise phase for temporal animation |
 | `mix` | 0..1 | yes | effect mix (`0 = off`) |
+| `warm_color` | static | no | the left (warm) prism halo colour (default amber `#ff851a`); the group absorbs `1 - colour` per channel |
+| `cool_color` | static | no | the right (cool) halo colour (default cyan `#26bfff`) |
+| `lift_level` | 0..1 | yes | brightness the hollowed stroke interiors are lifted to (default 0.96, near white); set it near the paper's luma |
+| `shadow_level` | 0..1 | yes | brightness of the dark relief wall (default 0.03) |
+| `ink_threshold` | 0..1 | yes | luma gate of the "ink" the flare and smear act on (default 0.45); lower = only the darkest strokes |
+| `scale` | | yes | multiplier for **every** px value and constant (wave periods, shear band, blur sigmas, prism steps); `'auto'` = `max(W, H) / 1920` |
+
+The new parameters live in a separate node group `blender2dkits.ionization_ext`; the effect uses it only when one of the six differs from its default (or is keyed).
+With all at their defaults the original `blender2dkits.ionization` v2 group is used, so existing files and renders are unchanged (measured: the `_ext` group at defaults
+differs from the original by 0.0 code values).
 
 ```python
-from blender2dkits import core, fx, stylefx
+from blender2dkits import core, fx, stylefx, text
 sc = core.new_scene("ionization_flash_demo", 1, 6, width=1280, height=720)
-L = core.text_layer("Cut", "SIGNAL", (180, 260), size=160, color="#1F242F",
-                    effects=[fx.ionization(intensity=1.2, flash_invert=0.0)])
+core.color_layer("Paper", (0, 0, 1280, 720), "#eaf4ff", z=1)                       # a pale-blue picture
+L = text.text_layer("Cut", "SIGNAL", font="Barlow", size_px=160, x=180, y=420, color="#17406f", z=2,
+                    effects=[fx.ionization(intensity=1.2, flash_invert=0.0, warm_color="#9fd0ff", cool_color="#2a5d9f",
+                                           lift_level=0.92, scale="auto")])
 fx.of(L)[0].key("flash_invert", 0.0, 1); fx.of(L)[0].key("flash_invert", 1.0, 2); fx.of(L)[0].key("flash_invert", 0.0, 4)
 ```
 
 - **Difference vs `photomosh` / boundaries**: `ionization` fills isolated thick strokes toward near-opaque bright glass (`0.96`) and includes `flash_invert` for jarring cut frames; sustained hero title holds look flatter/whiter inside thick stems than `photomosh`, which preserves background bleed-through via refraction. Very dense kanji junctions where ink fills >55% inside a `40 px` window reduce `L_wide` and stay dark rather than hollowing.
-- **Verification**: `python tools/run.py tests/stylefx/run.py` measures thin grid preservation (`h_min 211.0`, `v_min 143.0`), wide dark square non-whitening (`62.8`), 12 px isolated stroke hollowing (`219.7`), left/right prism (`230.0 / 168.0`), `flash_invert=1` paper inversion (`20.2`), and standalone group `max diff 0.00`.
+- **Verification**: `python tools/run.py tests/stylefx/run.py` measures thin grid preservation (`h_min 211.0`, `v_min 143.0`), wide dark square non-whitening (`62.8`), 12 px isolated stroke hollowing (`219.7`), left/right prism (`230.0 / 168.0`), `flash_invert=1` paper inversion (`20.2`), and standalone group `max diff 0.00`. The new parameters are each tested by a pixel change (`tests/stylefx`: warm and cool colours land in the halo, `lift_level` sets the hollowed level, `ink_threshold` changes the flare, `scale=2` on a 2x frame matches the 1x render).
 
 ## Photomosh
 
-`fx.photomosh(intensity=1.0, chroma_shift=13.0, glass_translucent=0.72, relief=1.2, wobble=4.0, scan_shear=4.5, smear=0.60, ghost_mix=0.32, seed=0, evolution=0.0, mix=1.0)`
+`fx.photomosh(intensity=1.0, chroma_shift=13.0, glass_translucent=0.72, relief=1.2, wobble=4.0, scan_shear=4.5, smear=0.60, ghost_mix=0.32, seed=0, evolution=0.0, mix=1.0, warm_color=(1.0, 0.46, 0.06), cool_color=(0.12, 0.74, 1.0), lift_level=0.82, shadow_level=0.04, ink_threshold=0.32, scale=1.0)`
 
 Four-layer optical crystal refraction, wide multi-band rainbow dispersion, anisotropic horizontal color smear, and diagonal chromatic double-echo (`blender2dkits.photomosh` v1, `stylefx.ensure_photomosh_group()`, `is_strip_modifier = True`, `allow_usage_in_scene_compositor_effect = True`). Suited for sustained editorial holds over bright grids, typography, and soft/dark nebula illustrations.
 
@@ -282,14 +347,25 @@ Four-layer optical crystal refraction, wide multi-band rainbow dispersion, aniso
 | `seed` | | yes | noise seed selecting wave and scan-shear pattern |
 | `evolution` | deg | yes | 4D noise phase for keyframed organic drift |
 | `mix` | 0..1 | yes | effect blend (`0 = off`) |
+| `warm_color` | static | no | the left warm halo / trail colour (default `#ff750f`) |
+| `cool_color` | static | no | the right cool halo / trail colour (default `#1fbdff`) |
+| `lift_level` | 0..1 | yes | base brightness of the glass fill inside the isolated strokes (default 0.82) |
+| `shadow_level` | 0..1 | yes | brightness of the dark relief wall (default 0.04) |
+| `ink_threshold` | 0..1 | yes | luma gate of the ink (default 0.32); the smear's own gate is this value + 0.10 |
+| `scale` | | yes | multiplier for every px value and constant; `'auto'` = `max(W, H) / 1920` |
+
+As for `ionization`, the six new parameters use `blender2dkits.photomosh_ext` only when one differs from its default; otherwise the original group (and render) is used
+(measured: the `_ext` group at defaults differs from the original by at most 1.0 code value).
 
 ```python
-from blender2dkits import core, fx, stylefx
+from blender2dkits import core, fx, stylefx, text
 sc = core.new_scene("photomosh_demo", 1, 30, width=1280, height=720)
-L = core.text_layer("Hero", "REIONIZATION", (120, 260), size=110, color="#1F242F",
-                    effects=[fx.photomosh(chroma_shift=13.0, glass_translucent=0.72, smear=0.60, ghost_mix=0.32)])
+core.color_layer("Paper", (0, 0, 1280, 720), "#eaf4ff", z=1)                       # a pale-blue picture
+L = text.text_layer("Hero", "REIONIZATION", font="Barlow", size_px=110, x=120, y=400, color="#17406f", z=2,
+                    effects=[fx.photomosh(chroma_shift=9.0, glass_translucent=0.72, smear=0.40, ghost_mix=0.2,
+                                          warm_color="#a8d4ff", cool_color="#2a5d9f", scale="auto")])
 fx.of(L)[0].key("evolution", 0.0, 1, curve="linear"); fx.of(L)[0].key("evolution", 180.0, 30)
 ```
 
 - **Difference vs `ionization` / boundaries**: keeps translucent refraction (`~152.4` mean luminance on a 12 px stroke vs `219.7` near-white in `ionization`) and smoother 1D horizontal smear without zebra dots; excludes `flash_invert`. Because `L_wide` (`sigma = 20 px`) and `G_7(|grad|)` deliberately reject large dark fills and soft gradients, broad solid areas (>50 px wide) stay dark ink rather than crystallizing, and wide `chroma_shift` halos rely on `Extend` boundary clamping at the canvas edge.
-- **Verification**: `python tools/run.py tests/stylefx/run.py` verifies grid preservation (`211.0 / 143.0`), un-whitened wide nebula center (`63.7`), translucent 12 px crystal fill (`152.4` vs `23.0` when `glass_translucent = 0`), wide warm/cool prism (`L 196.0, R 168.0`), nebula cyan smear (`146.0`), standalone node group `max diff 0.00`, and `.blend` save/reopen parity (`max diff [0.0, 0.0]`).
+- **Verification**: `python tools/run.py tests/stylefx/run.py` verifies grid preservation (`211.0 / 143.0`), un-whitened wide nebula center (`63.7`), translucent 12 px crystal fill (`152.4` vs `23.0` when `glass_translucent = 0`), wide warm/cool prism (`L 196.0, R 168.0`), nebula cyan smear (`146.0`), standalone node group `max diff 0.00`, and `.blend` save/reopen parity (`max diff [0.0, 0.0]`). The new parameters are each tested by a pixel change in `tests/stylefx` (colours, `lift_level`, `ink_threshold`, `scale=2` on a 2x frame vs the 1x render).

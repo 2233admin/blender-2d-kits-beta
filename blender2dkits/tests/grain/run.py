@@ -208,6 +208,40 @@ e1 = np.abs(read_png(pngs[0])[..., :3] - ref[..., :3] * 0.5).max()
 e2 = np.abs(read_png(pngs[1])[..., :3] - ref[..., :3] * 0.25).max()
 check(e1 <= 1.0 and e2 <= 1.0, f"group opacity 0.5, keyed 0.25 on frame 2 (max err {e1:.0f}, {e2:.0f})")
 
+# ---------------------------------------------------------------- 4b. tint, and what linearRGB + overlay does to the level
+print("== tint / linearRGB overlay level")
+TK = dict(base_frequency=0.1, num_octaves=2, seed=3, type="fractalNoise", monochrome=True, alpha=1.0)
+f_plain = grain.field(64, 48, **TK).astype(np.float64)
+f_tint = grain.field(64, 48, tint="#ff8000", **TK).astype(np.float64)
+check(np.abs(f_tint[..., 0] - f_plain[..., 0]).max() == 0 and np.abs(f_tint[..., 1] - f_plain[..., 1] * 128 / 255).max() <= 1.0
+      and f_tint[..., 2].max() == 0 and np.abs(f_tint[..., 3] - f_plain[..., 3]).max() == 0,
+      "field(tint='#ff8000'): R unchanged, G x 128/255, B 0, alpha unchanged")
+check(np.abs(grain.field(64, 48, tint=None, **TK).astype(np.float64) - f_plain).max() == 0, "tint=None = the untinted field")
+sc = core.new_scene("grain_tint", 1, 1, 64, 48)
+LT = grain.grain_layer("tn", (0, 0, 64, 48), 0.1, num_octaves=2, seed=3, type="fractalNoise", monochrome=True, alpha=1.0,
+                      z=1, tint="#ff8000")
+img = read_png(core.render(sc, [1], OUT / "tint")[0])[..., :3]
+dt_ = np.abs(img - f_tint[..., :3]).max()
+check(dt_ <= 1.0, f"grain_layer(tint='#ff8000') renders the tinted field (max err {dt_:.0f}); R - B mean {float((img[..., 0] - img[..., 2]).mean()):.0f}")
+rows = {r["name"]: r for r in readback.describe(sc)}
+check(rows["tn"]["source"].get("tint") == [1.0, 128 / 255, 0.0] or
+      all(abs(a - b) < 1e-6 for a, b in zip(rows["tn"]["source"].get("tint", [9, 9, 9]), [1.0, 128 / 255, 0.0])),
+      f"readback source carries the tint {rows['tn']['source'].get('tint')}")
+sc = core.new_scene("grain_tint0", 1, 1, 64, 48)
+L0 = grain.grain_layer("t0", (0, 0, 64, 48), 0.1, seed=3, z=1)
+check("tint" not in {r["name"]: r for r in readback.describe(sc)}["t0"]["source"], "an untinted layer has no 'tint' in its source (old files and caches unchanged)")
+
+# the documented example: monochrome alpha 1 overlay 0.12. Default linearRGB noise has mean ~186, not 127: overlay lifts the picture
+means = {}
+for ci in ("linearRGB", "sRGB"):
+    sc = core.new_scene(f"grain_lvl_{ci}", 1, 1, 128, 80)
+    core.color_layer("bg", (0, 0, 128, 80), "#808080", z=1)
+    grain.grain_layer("g", (0, 0, 128, 80), 0.8, num_octaves=3, seed=4, type="fractalNoise", color_interpolation=ci,
+                      monochrome=True, alpha=1.0, z=50, opacity=0.12, blend="overlay")
+    means[ci] = float(read_png(core.render(sc, [1], OUT / f"lvl_{ci}")[0])[..., 0].mean())
+STATS = f"mid grey 128 + 12 % overlay grain: linearRGB -> {means['linearRGB']:.1f}, sRGB -> {means['sRGB']:.1f}"
+check(means["linearRGB"] - 128 > 3.0 and abs(means["sRGB"] - 128) < 1.0, STATS + " (docs/grain.md quotes these)")
+
 # ---------------------------------------------------------------- 5. save + reopen + readback
 print("== save / reopen / readback")
 sc = core.new_scene("grain7", 1, 4, 160, 100)

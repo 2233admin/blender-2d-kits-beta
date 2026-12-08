@@ -334,6 +334,88 @@ check(e <= 2, f"sprite rotation=90: turned clockwise, blue top row on the right 
 check(p[60, 39].max() == 255 and p[60, 41].max() == 0 and p[48, 35].max() == 0 and p[52, 35].max() == 255,
       "rect clip: drawn inside (10, 50, 30, 20) only")
 
+# ---------------------------------------------------------------- 8. softness, colour stops, tint_mode
+print("== softness, color_life='stops', tint_mode")
+scn = core.new_scene("newparams", 1, 6, 100, 80)
+core.color_layer("bgn", (0, 0, 100, 80), "#000000", z=0)
+SOFT0 = particles.emitter_layer("soft0", None, None, count=1, emitter=("point", 25, 40), speed=0, size=40, life=10, z=2)
+SOFT1 = particles.emitter_layer("soft1", None, None, count=1, emitter=("point", 75, 40), speed=0, size=40, life=10, z=3, softness=1.0)
+pn = core.pixels(core.render(scn, [1], OUT / "soft")[0])
+yy_, xx_ = np.mgrid[0:80, 0:100]
+d1 = np.hypot(xx_ + 0.5 - 75, yy_ + 0.5 - 40)
+ramp = np.clip((20 + 0.5 - d1) / (1 + 1.0 * 20), 0, 1)
+want = ramp * ramp * (3 - 2 * ramp) * 255
+reg = (xx_ >= 50)
+e = np.abs(pn[..., 0] - want)[reg].max()
+check(e <= 2.0, f"softness=1: the circle follows the smoothstep ramp over the whole radius (max err {e:.2f}; centre {pn[40, 75, 0]:.0f}, half radius {pn[40, 85, 0]:.0f}, rim {pn[40, 94, 0]:.0f})")
+d0 = np.hypot(xx_ + 0.5 - 25, yy_ + 0.5 - 40)
+hard = np.clip(20 + 0.5 - d0, 0, 1) * 255
+check(np.abs(pn[..., 0] - hard)[~reg].max() <= 1.5, "softness=0 (default): the hard 1 px rim as before")
+check(pn[40, 85, 0] < 200 < pn[40, 35, 0] + 1 and pn[40, 35, 0] >= 254, "softness=1 is dimmer than the hard disc at half the radius")
+try:
+    particles.emitter_layer("bad_soft", None, None, count=1, emitter=("point", 5, 5), size=4, life=3, softness=1.5)
+    check(False, "softness > 1 rejected")
+except ValueError:
+    check(True, "softness > 1 rejected")
+ST = particles.emitter_layer("stops", None, None, count=1, emitter=("point", 50, 10), speed=0, size=6, life=10, z=5,
+                             color=["#ff0000", "#00ff00", "#0000ff"], color_life="stops")
+ST4 = particles.emitter_layer("stops4", None, None, count=1, emitter=("point", 50, 70), speed=0, size=6, life=10, z=6,
+                              color=["#ff0000", "#00ff00", "#0000ff", "#ffffff"], color_life="stops")
+LIFE2 = particles.emitter_layer("life2", None, None, count=1, emitter=("point", 10, 70), speed=0, size=6, life=10, z=7,
+                                color=["#ff0000", "#00ff00", "#0000ff"], color_life=True)
+pst = {f: core.pixels(core.render(scn, [f], OUT / f"stops{f}")[0]) for f in (1, 3, 6)}
+for f, (pa, c3, c4, c2) in {1: (0.0, (255, 0, 0), (255, 0, 0), (255, 0, 0)),
+                            3: (0.2, None, None, None), 6: (0.5, None, None, None)}.items():
+    t = (f - 1) / 10
+    stops3 = np.array([[255, 0, 0], [0, 255, 0], [0, 0, 255]], float)
+    stops4 = np.array([[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]], float)
+    def along(stops, t):
+        x = t * (len(stops) - 1)
+        i = min(int(x), len(stops) - 2)
+        return stops[i] + (x - i) * (stops[i + 1] - stops[i])
+    w3, w4 = along(stops3, t), along(stops4, t)
+    g3, g4 = pst[f][10, 50], pst[f][70, 50]
+    check(np.abs(g3 - w3).max() <= 1.5 and np.abs(g4 - w4).max() <= 1.5,
+          f"color_life='stops' at t={t:.1f}: 3 colours {g3} vs {w3.round(0)}, 4 colours {g4} vs {w4.round(0)}")
+g2 = pst[6][70, 10]
+check(np.abs(g2 - np.array([127.5, 127.5, 0])).max() <= 1.5, f"color_life=True still blends only colour 1 -> 2 (t=0.5: {g2} vs [128, 128, 0])")
+try:
+    particles.emitter_layer("bad_stops", None, None, count=1, emitter=("point", 5, 5), size=4, life=3, color="#ffffff", color_life="stops")
+    check(False, "color_life='stops' with one colour rejected")
+except ValueError:
+    check(True, "color_life='stops' with one colour rejected")
+check(particles.inputs(ST)["Color Stops"] is True and particles.inputs(LIFE2)["Color Stops"] is False, "the Color Stops modifier input is set only for 'stops'")
+
+sct2 = core.new_scene("tintmodes", 1, 2, 100, 80)
+core.color_layer("bgt2", (0, 0, 100, 80), "#000000", z=0)
+spr2 = np.zeros((16, 16, 4), np.uint8)
+spr2[:] = (180, 90, 30, 255)
+sp2 = core.write_png(OUT / "sprite2.png", spr2)
+s_ = np.array([180, 90, 30]) / 255
+c_ = np.array([64, 128, 192]) / 255
+want_modes = {None: s_, "multiply": s_ * c_, "screen": 1 - (1 - s_) * (1 - c_), "add": np.minimum(s_ + c_, 1), "flat": c_}
+for i, (mode, w_) in enumerate(want_modes.items()):
+    kw = {"tint": True} if mode is None else {"tint_mode": mode}
+    if mode is None:
+        kw = {}
+    particles.emitter_layer(f"tm{i}", None, None, count=1, emitter=("point", 10 + 16 * i, 20), speed=0, sprite=str(sp2), size=16,
+                            life=10, z=2 + i, color="#4080c0", **kw)
+pt = core.pixels(core.render(sct2, [1], OUT / "tintmodes")[0])
+for i, (mode, w_) in enumerate(want_modes.items()):
+    got = pt[20, 10 + 16 * i]
+    check(np.abs(got - 255 * w_).max() <= 1.5, f"sprite tint_mode={mode}: {got} vs {(255 * w_).round(0)}" + (" (tint off: the sprite's own colour)" if mode is None else ""))
+sct3 = core.new_scene("tintold", 1, 2, 100, 80)
+core.color_layer("bgt3", (0, 0, 100, 80), "#000000", z=0)
+particles.emitter_layer("old", None, None, count=1, emitter=("point", 10, 20), speed=0, sprite=str(sp2), size=16, life=10, z=2, color="#4080c0", tint=True)
+particles.emitter_layer("new", None, None, count=1, emitter=("point", 30, 20), speed=0, sprite=str(sp2), size=16, life=10, z=3, color="#4080c0", tint_mode="multiply")
+po = core.pixels(core.render(sct3, [1], OUT / "tintold")[0])
+check(np.abs(po[20, 10] - po[20, 30]).max() <= 0.5, "tint=True alone = tint_mode='multiply' (the old behaviour)")
+try:
+    particles.emitter_layer("bad_tm", None, None, count=1, emitter=("point", 5, 5), size=4, life=3, sprite=str(sp2), tint_mode="burn")
+    check(False, "tint_mode='burn' rejected")
+except ValueError:
+    check(True, "tint_mode='burn' rejected")
+
 # ---------------------------------------------------------------- 10. timing (1920 x 1080, steady state)
 print("== timing")
 for n in (500, 3000):

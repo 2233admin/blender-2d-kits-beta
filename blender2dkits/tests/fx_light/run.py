@@ -215,6 +215,63 @@ check((rc.min(), rc.max()) == (57, 96) and (gc.min(), gc.max()) == (60, 99) and 
       f"direction: red x {rc.min()}..{rc.max()} (left 3), green {gc.min()}..{gc.max()} (fixed), blue {bc.min()}..{bc.max()} (right 3)")
 cmp("amount 0 = plain layer", render1([fx.chromatic_aberration(0, 45)], "ca_zero"), P0 * 255)
 
+# ---------------------------------------------------------------- new parameters: glow mode / only, drop_shadow only, chromatic channels
+print("== glow mode / only, drop_shadow only, chromatic channels")
+GCOL = (0.2, 0.4, 0.6, 1.0)                                   # '#336699'
+GB = 4.0
+Mg = np.clip(gauss(A0, GB), 0, 1)                             # the glow's alpha (strength 1)
+Gp = np.stack([Mg * c for c in GCOL[:3]], -1)                 # premultiplied glow colour
+exp_modes = {
+    "under": (P0 + (1 - A0)[..., None] * Gp) * 255,
+    "over": (Gp + (1 - Mg)[..., None] * P0) * 255,
+    "add": np.minimum(P0 + Gp, np.maximum(A0, Mg)[..., None]) * 255,
+    "screen": (P0 + Gp - P0 * Gp) * 255,
+}
+inner = np.zeros((H, W), bool)
+inner[58:82, 68:92] = True                                    # deep inside the orange rect, where the glow alpha is 1
+for mode, ref in exp_modes.items():
+    got = render1([fx.glow(GB, "#336699", 1.0, mode=mode)], f"glow_mode_{mode}")
+    e = float(np.abs(got - ref)[inner].max())
+    check(e <= TOL_G, f"glow mode='{mode}': inside the layer, {got[70, 80].round(0)} vs expected {ref[70, 80].round(0)} (max err {e:.2f}, tol {TOL_G})")
+under = render1([fx.glow(GB, "#336699", 1.0)], "glow_mode_default")
+check(float(np.abs(under - render1([fx.glow(GB, "#336699", 1.0, mode="under")], "glow_mode_under2")).max()) == 0,
+      "glow: no mode = mode='under' (the existing behaviour, frame identical)")
+check(float(np.abs(render1([fx.glow(GB, "#336699", 1.0, mode="add")], "glow_add")[inner] - under[inner]).max()) > 20,
+      "glow mode='add' differs from 'under' on the layer itself (the glow now lights it)")
+for mode in ("under", "add"):
+    got = render1([fx.glow(GB, "#336699", 1.0, mode=mode, only=True)], f"glow_only_{mode}")
+    check(float(np.abs(got[inner] - Gp[inner] * 255).max()) <= TOL_G and float(np.abs(got[:20, :20]).max()) == 0,
+          f"glow only=True (mode {mode}): the glow alone, the layer itself is gone ({got[70, 80].round(0)} vs {(Gp[70, 80] * 255).round(0)})")
+try:
+    fx.glow(GB, "#336699", 1.0, mode="burn")
+    check(False, "glow mode='burn' rejected")
+except ValueError:
+    check(True, "glow mode='burn' rejected")
+# drop_shadow only: the shifted shadow alone
+SC = (0.2, 0.4, 0.6, 1.0)
+m_sh = shift(A0, 30, 0)
+exp_only = np.stack([m_sh * c for c in SC[:3]], -1) * 255
+got = render1([fx.drop_shadow(30, 0, 0, "#336699", only=True)], "ds_only")
+cmp("drop_shadow only=True: the shadow alone (shifted copy of the alpha, the layer is not drawn)", got, exp_only)
+normal = render1([fx.drop_shadow(30, 0, 0, "#336699")], "ds_normal")
+check(float(np.abs(normal[70, 95] - np.array([230, 120, 30])).max()) <= 1.0 and float(np.abs(got[70, 95] - np.array([51, 102, 153])).max()) <= 1.0,
+      f"drop_shadow at (95, 70), inside the layer and the shadow: default {normal[70, 95].round(0)} (the layer), only=True {got[70, 95].round(0)} (the shadow)")
+# chromatic_aberration channels: the named pair splits, the third channel stays
+none_ca = render1([fx.chromatic_aberration(0, 0)], "ca_none")
+for pair, still in (("rb", 1), ("rg", 2), ("gb", 0), ("br", 1)):
+    got = render1([fx.chromatic_aberration(4, 0, channels=pair)], f"ca_ch_{pair}")
+    moved = [c for c in range(3) if c != still]
+    check(float(np.abs(got[..., still] - none_ca[..., still]).max()) <= 1.0
+          and all(float(np.abs(got[..., c] - none_ca[..., c]).max()) > 20 for c in moved),
+          f"chromatic_aberration channels='{pair}': {'RGB'[still]} stays, {'RGB'[moved[0]]} and {'RGB'[moved[1]]} split")
+a = render1([fx.chromatic_aberration(4, 0)], "ca_ch_default")
+check(float(np.abs(a - render1([fx.chromatic_aberration(4, 0, channels="rb")], "ca_ch_rb2")).max()) == 0, "chromatic_aberration: no channels = 'rb' (frame identical)")
+rb = render1([fx.chromatic_aberration(4, 0, channels="rb")], "ca_ch_rb3")
+br = render1([fx.chromatic_aberration(4, 0, channels="br")], "ca_ch_br3")
+e_rb = max(float(np.abs(rb[..., 0] - shift(P0[..., 0], -4, 0) * 255).max()), float(np.abs(rb[..., 2] - shift(P0[..., 2], 4, 0) * 255).max()))
+e_br = max(float(np.abs(br[..., 0] - shift(P0[..., 0], 4, 0) * 255).max()), float(np.abs(br[..., 2] - shift(P0[..., 2], -4, 0) * 255).max()))
+check(e_rb <= TOL and e_br <= TOL, f"chromatic_aberration: 'rb' moves R left / B right by 4 px, 'br' the opposite (max err {e_rb:.2f} / {e_br:.2f})")
+
 # ---------------------------------------------------------------- keyed parameters
 print("== keys")
 sc, L = build([fx.drop_shadow(0, 0, 0, "#0000ff")], 3, "k1")

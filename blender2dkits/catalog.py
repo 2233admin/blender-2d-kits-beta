@@ -23,7 +23,7 @@ __all__ = ['MODULES', 'TIERS', 'catalog', 'catalog_text', 'catalog_json', 'write
 ROOT = Path(__file__).resolve().parent
 PACKAGE = (__package__ or 'blender2dkits').split('.')[0]
 MODULES = ['core', 'text', 'blur', 'mask', 'anim', 'sequence', 'fx', 'readback', 'grain', 'shape', 'check', 'video', 'audio',
-           'glsl', 'gltf', 'bake', 'easing', 'halftone', 'stretch', 'comp', 'plugins', 'particles', 'translate', 'translate_data', 'wipes', 'motionfx', 'distortfx', 'lookfx',
+           'glsl', 'gltf', 'bake', 'easing', 'halftone', 'stretch', 'comp', 'plugins', 'forge', 'particles', 'translate', 'translate_data', 'wipes', 'motionfx', 'distortfx', 'lookfx',
            'gradefx', 'genfx', 'stylefx', 'pathops', 'curves']
 MODULES.append('review')
 MODULES.append('dissolvefx')
@@ -32,14 +32,15 @@ MODULES.append('framing')
 MODULES.append('techniques')
 MODULES.append('layout')
 MODULES.append('tracefx')
+MODULES.append('dim')
 
 # Logical packaging only. Keep MODULES in its original catalogue / provider import order.
 TIERS = {
-    'core': ('core', 'blur', 'mask', 'anim', 'framing', 'techniques', 'curves', 'easing', 'sequence', 'fx', 'bake', 'plugins', 'readback', 'check'),
+    'core': ('core', 'blur', 'mask', 'anim', 'framing', 'techniques', 'curves', 'easing', 'sequence', 'fx', 'bake', 'plugins', 'forge', 'readback', 'check'),
     'effects': ('comp', 'shape', 'grain', 'halftone', 'stretch', 'particles', 'wipes', 'motionfx', 'distortfx',
                 'lookfx', 'gradefx', 'genfx', 'stylefx', 'pathops', 'dissolvefx', 'layout', 'tracefx'),
     'text': ('text',),
-    'media': ('video', 'audio', 'glsl', 'gltf', 'layer3d'),
+    'media': ('video', 'audio', 'glsl', 'gltf', 'layer3d', 'dim'),
     'review': ('review', 'catalog', 'translate', 'translate_data'),
 }
 

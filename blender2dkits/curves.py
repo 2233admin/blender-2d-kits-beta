@@ -1,11 +1,15 @@
-"""Editable motion presets, After Effects temporal handles, and curve previews."""
+"""Editable motion presets, After Effects temporal handles, curve previews and plain-Python curve evaluation.
+
+`value(curve, t)` and `remap(frame, f0, f1, curve)` give the value of any named curve with no Blender running, for numpy
+effects and scripts. `ramp(...)` builds a piecewise speed ramp (fast in, slow show, fast out). `optical_zoom` interpolates a
+focal length through 1/lens. Curve names and what to use them for: `docs/curves.md`."""
 import math
 import re
 from pathlib import Path
 
 from .easing import Easing as _Easing, _bisect_bezier, _circle_in, _sine_in
 
-__all__ = ['PRESETS', 'ae_ease', 'describe', 'speed_profile', 'preview_png']
+__all__ = ['PRESETS', 'ae_ease', 'describe', 'speed_profile', 'preview_png', 'value', 'remap', 'ramp', 'Ramp', 'optical_zoom']
 
 # easings.net CSS control points, in / out / in-out order.
 _FAMILIES = {
@@ -29,6 +33,8 @@ PRESETS.update({
     'lift': (.28, .04, .32, 1), 'brake': (.1, .8, .18, 1),
     'easy-ease': (.3333, 0, .6667, 1), 'easy-ease-in': (0, 0, .6667, 1),
     'easy-ease-out': (.3333, 0, 1, 1),
+    # Film-camera S curves: slow start, speed peak at t = .34-.41, long soft landing. Measured peaks: docs/curves.md.
+    'cinema': (.58, 0, .14, 1), 'cinema-push': (.5, 0, .14, 1), 'cinema-long': (.62, 0, .18, 1),
 })
 
 _NATIVE = {f'{family}-{direction}': (family.upper(), 'EASE_' + direction.upper().replace('-', '_'))
@@ -305,3 +311,194 @@ def preview_png(curves_list, path):
         color = colors[i % len(colors)]
         check._draw_text(canvas, 48, 213+14*i, str(curve), color, 1)
     return Path(check.write_png(path, canvas))
+
+
+# ------------------------------------------------------------------ plain-Python evaluation (no bpy)
+
+def _is_array(t):
+    return isinstance(t, (list, tuple)) or getattr(t, 'ndim', 0) > 0
+
+
+def _bezier_array(c, t):
+    """Vectorised `_bezier_value` for an array of progress values already clipped to 0..1."""
+    import numpy as np
+    x1, y1, x2, y2 = c
+    lo, hi = np.zeros_like(t), np.ones_like(t)
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        x = 3 * (1 - mid) ** 2 * mid * x1 + 3 * (1 - mid) * mid * mid * x2 + mid ** 3
+        below = x < t
+        lo, hi = np.where(below, mid, lo), np.where(below, hi, mid)
+    s = (lo + hi) / 2
+    return 3 * (1 - s) ** 2 * s * y1 + 3 * (1 - s) * s * s * y2 + s ** 3
+
+
+def value(curve, t):
+    """Fraction of the change completed at progress ``t`` (0..1) for any curve that ``curve=`` accepts: a preset name
+    (``'ease-out-expo'``, ``'cinema'``, ``'pop'``), a Blender native name (``'back-out'``, ``'elastic-out'``,
+    ``'bounce-out'``), a CSS name, a 4-tuple, ``'cubic-bezier(...)'`` or ``('elastic-out', {...})``.
+
+    Plain Python: no bpy (NumPy is used for arrays and native curves). ``t`` is clipped to 0..1 and may be a number or an
+    array; the result has the same shape. The value matches what Blender's F-curve returns for the same curve on a
+    two-key segment (tests/curves). Native elastic and bounce are evaluated for a unit change over 30 frames, as
+    `preview_png` draws them."""
+    c = _parse_curve(curve)
+    native = _native_spec(c)
+    if not _is_array(t):
+        t = float(t)
+        if not math.isfinite(t):
+            raise ValueError('t must be finite')
+        t = min(1.0, max(0.0, t))
+        if native is None:
+            return float(_bezier_value(c, t))
+        if t <= 0.0 or t >= 1.0:
+            return t
+        import numpy as np
+        return float(_native_samples(native, np.array([0., t, 1.]))[1])
+    import numpy as np
+    arr = np.clip(np.asarray(t, dtype=float), 0.0, 1.0)
+    if native is None:
+        if c == 'linear':
+            return arr
+        if c == 'step':
+            return np.where(arr >= 1.0, 1.0, 0.0)
+        return np.where(arr <= 0, 0.0, np.where(arr >= 1, 1.0, _bezier_array(c, arr)))
+    flat = np.concatenate(([0.], arr.ravel(), [1.]))
+    out = _native_samples(native, flat)[1:-1].reshape(arr.shape)
+    return np.where(arr <= 0, 0.0, np.where(arr >= 1, 1.0, out))
+
+
+def remap(frame, f0, f1, curve='ease-out-cubic', v0=0.0, v1=1.0, clamp=True):
+    """Value of `curve` at ``frame``, running from ``v0`` at ``f0`` to ``v1`` at ``f1``. For numpy effects:
+    ``reveal = curves.remap(f, 10, 28, 'ease-out-expo')``. ``frame`` may be a number or an array.
+
+    ``clamp=True`` holds ``v0`` before ``f0`` and ``v1`` after ``f1``. ``clamp=False`` carries on outside the interval in a
+    straight line at the speed the curve has at that end (a curve that lands softly then holds still)."""
+    if not f1 > f0:
+        raise ValueError('f1 must be greater than f0')
+    if _is_array(frame):
+        import numpy as np
+        u = (np.asarray(frame, dtype=float) - f0) / (f1 - f0)
+    else:
+        u = (float(frame) - f0) / (f1 - f0)
+    p = value(curve, u)
+    if not clamp:
+        eps = 1e-4
+        start = value(curve, eps) / eps
+        end = (1.0 - value(curve, 1.0 - eps)) / eps
+        if _is_array(u):
+            import numpy as np
+            p = np.where(u < 0, u * start, np.where(u > 1, 1.0 + (u - 1.0) * end, p))
+        elif u < 0:
+            p = u * start
+        elif u > 1:
+            p = 1.0 + (u - 1.0) * end
+    return v0 + (v1 - v0) * p
+
+
+class Ramp:
+    """Piecewise progress curve made by `ramp`. Call it with a time 0..1 (number or array) to get progress 0..1.
+
+    ``knots`` is ``[(t, progress), ...]`` including both ends; ``curves`` holds one curve per segment."""
+
+    def __init__(self, segments):
+        parsed = []
+        for seg in segments:
+            if len(seg) == 2:
+                dur, dp, c = seg[0], seg[1], 'linear'
+            elif len(seg) == 3:
+                dur, dp, c = seg
+            else:
+                raise ValueError('a ramp segment is (duration, progress) or (duration, progress, curve)')
+            dur, dp = float(dur), float(dp)
+            if not (math.isfinite(dur) and dur > 0 and math.isfinite(dp)):
+                raise ValueError('segment duration must be positive and progress finite')
+            _parse_curve(c)
+            parsed.append((dur, dp, c))
+        if not parsed:
+            raise ValueError('supply at least one segment')
+        total_t = sum(p[0] for p in parsed)
+        total_p = sum(p[1] for p in parsed)
+        if abs(total_p) < 1e-12:
+            raise ValueError('segment progress shares must not sum to zero')
+        t = p = 0.0
+        self.knots = [(0.0, 0.0)]
+        for dur, dp, _ in parsed:
+            t += dur / total_t
+            p += dp / total_p
+            self.knots.append((t, p))
+        self.knots[-1] = (1.0, 1.0)
+        self.curves = [list(c) if isinstance(c, tuple) else c for _, _, c in parsed]
+
+    def __call__(self, t):
+        if not _is_array(t):
+            t = min(1.0, max(0.0, float(t)))
+            for (t0, p0), (t1, p1), c in zip(self.knots, self.knots[1:], self.curves):
+                if t <= t1:
+                    return p0 + (p1 - p0) * value(c, (t - t0) / (t1 - t0))
+            return 1.0
+        import numpy as np
+        arr = np.clip(np.asarray(t, dtype=float), 0.0, 1.0)
+        out = np.ones_like(arr)
+        done = np.zeros(arr.shape, bool)
+        for (t0, p0), (t1, p1), c in zip(self.knots, self.knots[1:], self.curves):
+            m = ~done & (arr <= t1)
+            if m.any():
+                out[m] = p0 + (p1 - p0) * value(c, (arr[m] - t0) / (t1 - t0))
+            done |= m
+        return out
+
+    def keys(self, f0, f1, v0=0.0, v1=1.0):
+        """Keyframes that reproduce the ramp in Blender: ``(keys, curves)``, used as ``anim.ease(target, prop, *ramp.keys(...))``.
+        Key frames fall on the knots and may be fractional; round them yourself if the timing allows."""
+        if not f1 > f0:
+            raise ValueError('f1 must be greater than f0')
+        keys = [(f0 + t * (f1 - f0), v0 + (v1 - v0) * p) for t, p in self.knots]
+        return keys, list(self.curves)
+
+    def speed(self, n=101):
+        """Signed progress speed at n evenly spaced times (1 = the speed of a straight line)."""
+        import numpy as np
+        y = self(np.linspace(0.0, 1.0, n))
+        return (np.gradient(y) * (n - 1)).tolist()
+
+
+def ramp(segments):
+    """Describe a speed ramp as ``[(duration, progress, curve), ...]`` and get a `Ramp` (a function time -> progress).
+
+    ``duration`` and ``progress`` are shares: each list is normalised to sum to 1, so ``(2, 6, ...)`` and ``(1, 3, ...)``
+    mean the same. ``curve`` is any name `value` accepts (default ``'linear'``) and shapes that segment between its
+    two knots. Fast in, slow show, fast out::
+
+        r = curves.ramp([(1, 6, 'ease-out-expo'), (3, 1, 'linear'), (1, 3, 'ease-in-cubic')])
+        r(0.5)                                          # progress halfway through the move
+        anim.ease(obj, 'empty_display_size', *r.keys(1, 120, 0, 500))   # the same ramp as keyframes
+    """
+    return Ramp(segments)
+
+
+def optical_zoom(keys, curve='cinema', step=1.0):
+    """Focal-length keys whose ``1/lens`` runs through `curve`, not ``lens`` itself (the field of view then changes more evenly).
+
+    ``keys=[(frame, lens_mm), ...]`` in increasing frame order; ``curve`` is one curve, or a list with one per segment.
+    Returns ``[(frame, lens_mm), ...]`` sampled every ``step`` frames (both ends of every segment included); key them with
+    linear interpolation. Interpolating ``lens`` directly front-loads the push: going 24 -> 50 mm on a 36 mm sensor, the first
+    quarter of a linear-time move covers 37% of the field-of-view change, against 22% when 1/lens is interpolated."""
+    keys = [(float(f), float(l)) for f, l in keys]
+    n = len(keys) - 1
+    if n < 1 or any(b[0] <= a[0] for a, b in zip(keys, keys[1:])) or any(not (l > 0 and math.isfinite(l)) for _, l in keys):
+        raise ValueError('supply two or more (frame, lens) keys with increasing frames and positive lenses')
+    if not step > 0:
+        raise ValueError('step must be positive')
+    per = list(curve) if isinstance(curve, list) and not all(isinstance(v, (int, float)) for v in curve) else [curve] * n
+    if len(per) != n:
+        raise ValueError('one curve per segment expected')
+    out = []
+    for (f0, l0), (f1, l1), c in zip(keys, keys[1:], per):
+        frames = [f0 + i * step for i in range(int((f1 - f0) / step + 1e-9))] + [f1]
+        for f in frames:
+            if out and out[-1][0] == f:
+                continue
+            inv = 1 / l0 + (1 / l1 - 1 / l0) * value(c, (f - f0) / (f1 - f0))
+            out.append((f, 1 / inv))
+    return out

@@ -1,6 +1,11 @@
 """blender2dkits.stretch: pixel stretch (smear trails) and row/band tear helpers for Blender 5.3 shader trees.
 
-Inside Blender this module also registers band_tear, pixel_sort and pixel_stretch for the fx stack.
+WARNING: the defaults are not "off". `fx.pixel_stretch()` with no arguments smears about 60 % of the layer into trails (the defaults are one
+production frame: progress 0.488, stretch 0.626) and `fx.pixel_sort()` sorts every pixel of every row (low 0, high 1, horizontal). Pass
+`preset=` / `stretch=` / `low=` / `high=` (and `axis=`) on purpose, and keep them on a layer or group of their own, not the whole picture.
+
+Inside Blender this module also registers band_tear, pixel_sort and pixel_stretch for the fx stack; like every fx they go on any layer or
+group (`fx.add(layer_or_group, ...)`).
 See docs/stretch.md.  Pixel colours are CSS sRGB code values (the blender2dkits convention): images are read
 as Non-Color so the shader sees the PNG bytes / 255 unchanged.
 
@@ -18,6 +23,14 @@ from __future__ import annotations
 from pathlib import Path
 
 GROUP_NAME = "blender2dkits.pixel_stretch"
+
+STRETCH_PRESETS = {
+    "frame": {},                                          # the registered defaults: progress 0.488, stretch 0.626 (one production frame)
+    "light": {"stretch": 0.15, "jitter": 0.65},           # short trails, row noise kept
+    "heavy": {"stretch": 1.5, "jitter": 0.65},            # trails longer than the layer, wipes most of it
+    "clean": {"stretch": 0.25, "jitter": 0.0},            # same length on every row, no row noise
+}
+"""`fx.pixel_stretch(preset=...)`: parameter sets applied before your own keywords (`preset='light', progress=.3` keeps progress)."""
 
 # name, socket type, default, min, max, description.
 # UV is a vector (Blender UV, origin bottom left, v up); everything else is a scalar except Direction.
@@ -38,8 +51,8 @@ _INPUTS = [
     ("Edge Width", "NodeSocketFloat", 1e-4, 1e-6, 0.5, "Softness of the trail head and tail in span fractions (1e-4 = hard edge)"),
     ("Edge Margin", "NodeSocketFloat", 0.002, 0.0, 0.5, "Extra head travel beyond the area at Progress 0 and 1, span fractions"),
     ("Clamp Edges", "NodeSocketFloat", 1.0, 0.0, 1.0, "1: Tap is clamped to the area (edge pixels repeat); 0: raw value"),
-    ("Width", "NodeSocketFloat", 1920.0, 1.0, 65536.0, "Area width in pixels"),
-    ("Height", "NodeSocketFloat", 816.0, 1.0, 65536.0, "Area height in pixels"),
+    ("Width", "NodeSocketFloat", 1920.0, 1.0, 65536.0, "Area width in pixels (stretch_nodes fills the scene width when you do not pass width=)"),
+    ("Height", "NodeSocketFloat", 816.0, 1.0, 65536.0, "Area height in pixels (stretch_nodes fills the scene height when you do not pass height=)"),
 ]
 _OUTPUTS = [
     ("Tap", "NodeSocketFloat", "Source position along the sweep for stretched pixels, in the Direction-oriented 'along' coordinate flipped like u (1 - along'): for Direction (-1,0) this is the source u"),
@@ -234,14 +247,24 @@ _PARAM_NAMES = {
 }
 
 
+def _scene_size():
+    """(width, height) of the current scene's render frame, px."""
+    import bpy
+    r = bpy.context.scene.render
+    return float(r.resolution_x), float(r.resolution_y)
+
+
 def stretch_nodes(tree, uv, **params):
     """Instance the group in `tree`, wire `uv` and `params` (values or sockets), return outputs by name.
 
     Keys of the result are the group output names lowercased with spaces replaced by `_`:
     tap, tap_uv, original, gain, along, head, length, row. Unknown params raise KeyError.
-    Booleans are accepted for clamp_edges.
+    Booleans are accepted for clamp_edges. `width` / `height` (the stretched area in px) default to the scene's render size.
     """
     group = ensure_stretch_group()
+    if 'width' not in params or 'height' not in params:
+        sw, sh = _scene_size()
+        params = {'width': sw, 'height': sh, **params}
     n = tree.nodes.new("ShaderNodeGroup")
     n.node_tree = group
     n.label = "Pixel stretch"
@@ -379,7 +402,7 @@ def _m(tree, kind, a, b=None, c=None):
     return n.outputs[0]
 
 
-def band_tear(tree, uv, image, shift_x, gain=None, center=None, target=None, width=1920):
+def band_tear(tree, uv, image, shift_x, gain=None, center=None, target=None):
     """Hard horizontal displacement of row bands, optionally re-exposed.
 
     uv       : pixel UV socket (v up).
@@ -412,7 +435,7 @@ def band_tear(tree, uv, image, shift_x, gain=None, center=None, target=None, wid
     return hi.outputs[0]
 
 
-def rank_sample(tree, px, image, order_image, dx=0.0, dy=0.0, radius=1, width=1920, height=816, tap=0):
+def rank_sample(tree, px, image, order_image, dx=0.0, dy=0.0, radius=1, width=None, height=None, tap=0):
     """One tap of a 3-tap horizontal box filter over a luminance-ranked row.
 
     px          : vector socket of pixel coordinates (x, y), origin top left, in pixels (x + 0..W-1).
@@ -420,9 +443,14 @@ def rank_sample(tree, px, image, order_image, dx=0.0, dy=0.0, radius=1, width=19
     order_image : PNG from `pack_index_map(rank_order_map(...))`: source x for each rank slot.
     dx, dy      : integer shift of the rank slot (sockets or numbers).
     radius      : box half-width in pixels; tap is -1, 0 or +1 times radius.
+    width, height : the area in px; None (default) = the scene's render size.
     Returns (color, inside): `color` is the tap sample, `inside` is 1 when the tap slot is inside the area.
     Sum the three taps and divide by the count to get the box filter (see the tear frame in tests/stretch/run.py).
     """
+    if width is None or height is None:
+        sw, sh = _scene_size()
+        width = sw if width is None else width
+        height = sh if height is None else height
     x, y, _ = _sep(tree, px)
     cx = _m(tree, "MINIMUM", width - 1, _m(tree, "MAXIMUM", 0, _m(tree, "SUBTRACT", x, dx)))
     sy = _m(tree, "MINIMUM", height - 1, _m(tree, "MAXIMUM", 0, _m(tree, "SUBTRACT", y, dy)))
@@ -464,11 +492,14 @@ def _register_stack(fx):
     param = fx.Param
 
     @fx.register('band_tear', 'comp', [
-        param('dx', 0, 'px'), param('y0', 0, 'px'), param('y1', 1, 'px'),
-        param('frame_table', (), keyable=False, type='data', normalize=_frame_table),
-        param('amount', 1, 'multiplier')])
+        param('dx', 0, 'px', (None, None), 'continuous strip: horizontal shift in px, positive = right, the source wraps at the frame edges; 0 = no tear'),
+        param('y0', 0, 'px', (None, None), 'continuous strip: first row (frame px from the top, inclusive)'),
+        param('y1', 1, 'px', (None, None), 'continuous strip: end row (exclusive); the default 0..1 is a one-row strip'),
+        param('frame_table', (), keyable=False, type='data', normalize=_frame_table,
+              doc='scheduled cuts (frame, y0, y1, dx) or (frame, x0, y0, x1, y1, dx), integers; non-empty replaces the continuous strip'),
+        param('amount', 1, 'multiplier', (None, None), 'scales every offset (key it to fade a tear in or out)')])
     def tear(g, img, p, ctx):
-        """Displace horizontal bands or scheduled rectangles, wrapping at frame edges."""
+        """Displace horizontal bands or scheduled rectangles (dx, y0..y1 or a frame_table), wrapping at the frame edges. Default dx 0 = no change."""
         x, y = fx._screen_xy(g, img, ctx.height)
 
         def within(value, lo, hi):
@@ -495,26 +526,63 @@ def _register_stack(fx):
         sample.node.inputs['Extension X'].default_value = 'Repeat'
         return sample
 
+    def _sort_factory(low=0, high=1, descending=0, axis='horizontal'):
+        names = {'horizontal': 0, 'rows': 0, 'x': 0, 'vertical': 1, 'columns': 1, 'y': 1}
+        ax = names.get(str(axis).lower(), axis) if not isinstance(axis, (int, float)) else axis
+        if ax not in (0, 1):
+            raise ValueError(f"axis must be 'horizontal' (sort inside each row) or 'vertical' (inside each column), got {axis!r}")
+        return dict(low=low, high=high, descending=descending, axis=int(ax))
+
     @fx.register('pixel_sort', 'bake', [
-        param('low', 0, 'luma', (0, 1)), param('high', 1, 'luma', (0, 1)),
-        param('descending', 0, range=(0, 1), type='int')], frame_dependent=False)
+        param('low', 0, 'luma', (0, 1), 'lowest luminance that takes part in the sort (code values 0..1); 0 = every pixel from black up'),
+        param('high', 1, 'luma', (0, 1), 'highest luminance that takes part; 1 = every pixel up to white. Narrow low..high to sort only a band of tones'),
+        param('descending', 0, '', (0, 1), '0 = darkest first (ascending luminance along the sort direction), 1 = brightest first', type='int'),
+        param('axis', 0, '', (0, 1), "sort direction: 0 'horizontal' (inside each row, the default), 1 'vertical' (inside each column); "
+              "fx.pixel_sort also takes the names", keyable=False, type='int')],
+        frame_dependent=False, factory=_sort_factory)
     def sort(frame, p, ctx):
-        """Sort eligible pixels in each row by luminance, carrying their alpha."""
+        """WARNING: the defaults sort EVERY pixel (low 0, high 1) of EVERY row (axis horizontal): the whole layer is rearranged by luminance, the
+        picture turns into horizontal streaks. Narrow low..high and put it on a layer / group of its own. Sort eligible pixels (alpha > 0 and luma
+        in low..high) in each row (axis=1: column) by luminance, carrying their alpha."""
         import numpy as np
         rgb = frame[..., :3]
         lum = rgb.astype(np.float64) @ [0.2126, 0.7152, 0.0722]
         mask = (frame[..., 3] > 0) & (lum >= p['low']) & (lum <= p['high'])
+        if p['axis'] == 1:
+            order = _row_order(lum.T, mask.T, p['descending'])          # order[x, y] = source y of the sort slot y in column x
+            return frame[order.T, np.arange(frame.shape[1])[None, :]]
         order = _row_order(lum, mask, p['descending'])
-        return frame[np.arange(ctx.height)[:, None], order]
+        return frame[np.arange(frame.shape[0])[:, None], order]
 
     controls = [param(name.lower().replace(' ', '_'), default, range=(lo, hi), doc=desc)
                 for name, kind, default, lo, hi, desc in _INPUTS
                 if kind == 'NodeSocketFloat' and name not in ('Width', 'Height', 'Clamp Edges')]
-    controls += [param('direction_x', -1), param('direction_y', 0)]
+    controls += [param('direction_x', -1, '', (-1, 1), 'sweep direction x (image space, y down); (-1, 0) sweeps leftwards, normalised with direction_y'),
+                 param('direction_y', 0, '', (-1, 1), 'sweep direction y (image space, y down); (0, 1) sweeps downwards')]
+    names = [c.name for c in controls]
 
-    @fx.register('pixel_stretch', 'comp', controls)
+    def _stretch_factory(*args, preset=None, direction=None, **kw):
+        if len(args) > len(names):
+            raise ValueError(f'fx.pixel_stretch takes at most {len(names)} arguments ({names})')
+        vals = dict(zip(names, args))
+        if preset is not None:
+            if preset not in STRETCH_PRESETS:
+                raise ValueError(f'preset must be one of {sorted(STRETCH_PRESETS)} (got {preset!r})')
+            vals.update(STRETCH_PRESETS[preset])
+        if direction is not None:
+            vals['direction_x'], vals['direction_y'] = direction
+        for k, v in kw.items():
+            if k in vals and k not in STRETCH_PRESETS.get(preset, {}):
+                raise ValueError(f'fx.pixel_stretch: {k} given twice')
+            vals[k] = v
+        return vals
+
+    @fx.register('pixel_stretch', 'comp', controls, factory=_stretch_factory)
     def stretch_frame(graph, img, p, ctx):
-        """Sweep row-jittered trails across the upstream RGBA frame."""
+        """WARNING: the defaults are ONE production frame (progress 0.488, stretch 0.626): fx.pixel_stretch() with no arguments smears about
+        60 % of the layer into row-jittered trails (the trail length is a fraction of the layer, at mid sweep). Pick `preset=` ('frame' =
+        those defaults, 'light', 'heavy', 'clean') or set `stretch` / `progress` yourself; progress 0 or 1 = the head is off the layer, no
+        trail. Sweep row-jittered trails across the upstream RGBA frame; goes on any layer or group."""
         g = _G(graph.tree)
         w, h = ctx.width, ctx.height
         x, y = fx._screen_xy(graph, img, h)

@@ -5,15 +5,36 @@ effects for the per-layer stack (`docs/fx.md`).
 
 ```python
 from blender2dkits import core, fx, gradefx          # importing gradefx registers the effects
+# A pale-blue, bright picture: every colour push below goes the same way as the picture (cool), nothing is warmed on top of the
+# picture's own colour. Use one or two of these, not the whole list; they are all here to show the call forms.
 L = core.image_layer("hero", path, rect, effects=[
-    fx.lumetri(exposure=0.3, contrast=20, temperature=15, vibrance=20),   # AE Lumetri Color (Basic + Creative)
-    fx.color_balance(shadow_blue=20, highlight_red=10),                   # AE Color Balance
-    fx.color_corrector(midtones_gamma=1.1, master_saturation=1.2),        # Fusion Color Corrector
+    fx.lumetri(exposure=0.1, contrast=10, temperature=-12, vibrance=10),  # AE Lumetri Color (Basic + Creative): temperature < 0 = cooler
+    fx.color_balance(shadow_blue=15),                                     # AE Color Balance: shadows only, toward the picture's blue
+    fx.color_corrector(midtones_gamma=1.05, master_saturation=1.1),       # Fusion Color Corrector
     fx.hue_curves(saturation=[(0.0, 0.5), (0.33, 0.2), (0.66, 0.5)]),     # Fusion Hue Curves
-    fx.unsharp_mask(80, 1.5),                                             # AE Unsharp Mask: amount %, radius px
-    fx.halation(0.75, 18, 0.6)])                                          # Resolve Halation: threshold, spread px, strength
-fx.of(L)[0].key("exposure", 0.0, 1, curve="ease-out"); fx.of(L)[0].key("exposure", 1.0, 20)
+    fx.unsharp_mask(60, 1.2),                                             # AE Unsharp Mask: amount %, radius px
+    fx.halation(0.85, 14, 0.35, color="#7fb4ff")])                        # Resolve Halation: threshold, spread px, strength, tint = the picture's light
+fx.of(L)[0].key("exposure", 0.0, 1, curve="ease-out"); fx.of(L)[0].key("exposure", 0.4, 20)
 ```
+
+**What each one changes, and how to match the picture's main colour.**
+
+| effect | what it changes | matching it to the picture |
+|---|---|---|
+| `lumetri` | tone and colour of the whole layer (`temperature` / `tint` shift every pixel) | `temperature` toward the picture's own cast (negative on a cool / blue picture); keep `tint` 0 unless fixing a green or magenta cast |
+| `color_balance` | one range of the tones (shadows, mids, highlights) per channel | push the range toward a colour already in the picture; the default is neutral |
+| `color_corrector`, `hue_curves` | colourless unless you set hue / a curve; `hue_curves` changes only the hue range you edit | pick the hue range of the colour in the picture |
+| `unsharp_mask` | detail only, no colour | none |
+| `halation` | adds a **red-orange** glow (`color=(1, 0.25, 0.06)`) around every pixel above `threshold`, and blurs it by `spread` | **the default red-orange is film's, not yours.** Pass `color` from the picture's light: `"#7fb4ff"` for a blue scene, a pale tone of the highlight on a white one. A bright picture has highlights everywhere, so raise `threshold` (0.85-0.95) and lower `strength` (0.2-0.4), or use `output='halation_only'` and place the glow on its own layer |
+
+`lumetri` and `color_balance` both warm or cool the picture, and `halation` tints the highlights: **if two of them push
+the same direction their effects add** (a warm temperature, a red highlight and a red-orange halation make a strong orange cast). Choose one
+carrier of the colour change, and let the others be neutral or follow it.
+
+**Separable parts**: `lumetri` is a chain of independent steps (exposure / temperature / tint in linear light, contrast, tones, saturation and
+vibrance, faded film, sharpen); a neutral step builds no nodes, so `fx.lumetri(contrast=15)` is only a contrast change. `halation`:
+`threshold` / `softness` choose the highlights, `spread` / `strength` the glow, `color` its colour, `output='halation_only'` returns the glow
+alone and leaves the picture to you.
 
 | id | replaces | Blender nodes |
 |---|---|---|
@@ -127,7 +148,7 @@ After Effects Unsharp Mask. On premultiplied R, G, B (alpha unchanged):
 Tested against numpy with a true Gaussian: 1.1 code values. Resolve Sharpen / Fusion Sharpen: use the same call (Amount ->
 `amount`, Radius / Size -> `radius`).
 
-## `halation(threshold=0.7, spread=20, strength=0.6, softness=0.1, color=(1, 0.25, 0.06), mode='screen')`
+## `halation(threshold=0.7, spread=20, strength=0.6, softness=0.1, color=(1, 0.25, 0.06), mode='screen', output='composite')`
 
 Resolve Halation: in film, bright light scatters back through the base and exposes the red layer again, so highlights get a
 red-orange glow that shows on the dark side of an edge.
@@ -138,6 +159,7 @@ red-orange glow that shows on the dark side of an edge.
 | scatter | `h = gaussian(m x alpha, sigma = spread)` (calibrated Gaussian) |
 | tint | `gA = clamp(h x strength x color.a)`, glow = `(gA x color.rgb, gA)` |
 | composite | `'screen'`: `o + g - o g` on premultiplied RGBA; `'add'`: `clamp(o + g)` |
+| `output` | `'composite'` (default): the table above. `'halation_only'`: the glow `(gA x color.rgb, gA)` alone, premultiplied, on transparent: the picture is dropped, so grade or mask the glow, or put it on a `screen` layer over any picture (`screen(original, halation_only)` equals the composite). Static |
 
 | Resolve | `halation` |
 |---|---|
@@ -146,4 +168,9 @@ red-orange glow that shows on the dark side of an edge.
 | Strength / Amount | `strength` |
 | Hue / Tint | `color` (static) |
 
-Tested against numpy: 0.8 code values. Not covered: Resolve's per-channel spread and the "halation only" output.
+Tested against numpy: 0.8 code values; `output='halation_only'` against the numpy glow (max error 0.9 code value) and
+`screen(original, halation_only)` against the composite (equal). Not covered: Resolve's per-channel spread.
+
+The default colour is red-orange; on a cool or pale picture it reads as a foreign warm glow. Choose `color` from the picture's
+main colour (`color="#7fb4ff"` on a blue scene) and keep the colour of the picture's other warm / cool pushes in the same family.
+On a bright picture with highlights everywhere, the glow forms around all of them: raise `threshold`.

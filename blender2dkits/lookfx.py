@@ -261,6 +261,7 @@ def _curves_fx(g, img, p, ctx):
 
 # =================================================================================================== film_grain
 
+_GRAIN_BLENDS = ('add', 'overlay', 'soft_light')
 _GRAIN_ANGLE = 0.61       # rad: the grain grid is turned by this angle (see _film_grain_fx)
 _PERLIN_STDEV = 0.1109     # stdev of the 4D Noise Texture Factor (detail 0, normalised, integer W, turned grid);
                            # measured in Blender 5.3 (tests/lookfx/run.py checks the resulting grain stdev)
@@ -276,11 +277,16 @@ _PERLIN_STDEV = 0.1109     # stdev of the 4D Noise Texture Factor (detail 0, nor
               Param('highlights', 1.0, '', (0.0, None), 'grain weight at luma 1'),
               Param('seed', 0, '', (0, 100000), 'pattern seed (W offset 1000 per seed)', keyable=False, type='int'),
               Param('animated', 1, '', (0, 1), '1 = a new pattern every frame (W = scene frame), 0 = one held pattern',
-                    keyable=False, type='int')],
+                    keyable=False, type='int'),
+              Param('blend', 'add', '', (None, None), "how the grain goes onto the picture: 'add' (default, c + d, lifts pure black), "
+                    "'overlay' (c + 2 d min(c, 1 - c): none at pure black / white, full strength at mid grey) or 'soft_light' "
+                    "(c + 2 d c (1 - c): half the strength of overlay at mid grey, none at the ends); d = the grain term of 'add'",
+                    keyable=False, type='data', normalize=_choice('blend', _GRAIN_BLENDS))],
              'Resolve Film Grain / AE Add Grain / Fusion Film Grain. n = Noise Texture (4D, detail 0) at ((px + 0.5) / size), '
              'W = frame (CompositorNodeSceneTime) + 1000 seed; grain = (n - 0.5) / 0.1109 (unit stdev), then a Gaussian of sigma softness; '
              'straight colour c = clamp(c + intensity * 0.04 * w(L) * grain), w(L) = shadows (1 - L)^2 + midtones 2 L (1 - L) + '
-             'highlights L^2 (L = Rec.709 luma). Alpha unchanged.')
+             'highlights L^2 (L = Rec.709 luma). Alpha unchanged. blend overlay / soft_light replace the plain add by c + 2 d min(c, 1 - c) / '
+             'c + 2 d c (1 - c) (the overlay / soft-light of a grey 0.5 + d grain).')
 def _film_grain_fx(g, img, p, ctx):
     m = fx._M(g)
     k = m('MULTIPLY', p['intensity'], GRAIN_STDEV / _PERLIN_STDEV)
@@ -329,7 +335,16 @@ def _film_grain_fx(g, img, p, ctx):
         w = m('ADD', m('MULTIPLY', m('MULTIPLY', iL, iL), sh),
               m('ADD', m('MULTIPLY', m('MULTIPLY', m('MULTIPLY', L, iL), 2.0), mid), m('MULTIPLY', m('MULTIPLY', L, L), hi)))
         amp = m('MULTIPLY', w, k)
-    out = [m('MULTIPLY_ADD', gc, amp, c, clamp=True) for gc, c in zip(gch, (r, gg, b))]
+    mode = p.get('blend', 'add')  # tracefx.homogenize calls this builder directly without 'blend'
+    if mode == 'add':
+        out = [m('MULTIPLY_ADD', gc, amp, c, clamp=True) for gc, c in zip(gch, (r, gg, b))]
+    else:
+        out = []
+        for gc, c in zip(gch, (r, gg, b)):
+            d = m('MULTIPLY', gc, amp)
+            ic = g.op('SUBTRACT', 1.0, c)
+            wgt = g.op('MINIMUM', c, ic) if mode == 'overlay' else g.op('MULTIPLY', c, ic)
+            out.append(m('ADD', c, m('MULTIPLY', d, m('MULTIPLY', wgt, 2.0)), clamp=True))
     return _premul(g, g.join_color(*out, a))
 
 

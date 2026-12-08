@@ -7,6 +7,11 @@
       "properties": {
         "schema_version": {"const":1},
         "id": {"type":"string","minLength":1},
+        "ink_roles": {
+          "type": "object",
+          "description": "source colour label (as used by ink parameters and step settings) -> palette role name; a label may combine several with '/'. editorial_motion.plan(palette=...) maps roles or labels to the caller's colours.",
+          "additionalProperties": {"type":"string","minLength":1}
+        },
         "methods": {
           "type": "object",
           "additionalProperties": {
@@ -53,6 +58,8 @@
                   "properties": {
                     "type":{"enum":["string","boolean","number"]},"unit":{"type":"string","minLength":1},
                     "default":{"type":["string","boolean","number"]},
+                    "source_default":{"type":"boolean","description":"true: the default is a value observed in the source film (e.g. its ink colour), not a general default; map it to your own palette."},
+                    "description":{"type":"string","minLength":1},
                     "choices":{"type":"array","minItems":1,"items":{"type":["string","boolean","number"]}}
                   },
                   "required": ["type","unit","default"],

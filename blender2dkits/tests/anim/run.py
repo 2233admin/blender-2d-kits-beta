@@ -261,6 +261,75 @@ for f, p in zip(range(1, 12), paths):
     worst = max(worst, np.abs(img[300, 500] - want).max())
 check(worst <= 1.0, f"rendered eased opacity over 11 frames: max |pixel - expected| = {worst:.1f} level(s)")
 
+# ------------------------------------------------------------------ 4. film curves, in_hold_out, 3D camera, optical zoom
+from blender2dkits import curves
+
+sc = core.new_scene("hold", 1, 200, 320, 180)
+core.color_layer("bg", (0, 0, 320, 180), "#000000", z=1)
+
+
+def newobj(name):
+    o = bpy.data.objects.new(name, None)
+    bpy.context.scene.collection.objects.link(o)
+    return o
+
+
+# in_hold_out: enter (expo out) - drift - exit (cubic in), evaluated against curves.value on every frame
+o = newobj("hold-obj")
+anim.in_hold_out(o, "location", (1, 25, 121, 145), ((-8, 0, 0), (0, 0, 0), (1, 0, 0), (9, 0, 0)))
+fx = fc_of(o, "location", 0)
+ref = lambda f: (-8 + 8 * curves.value("ease-out-expo", (f - 1) / 24) if f < 25 else
+                 curves.value("drift", (f - 25) / 96) if f < 121 else 1 + 8 * curves.value("ease-in-cubic", (f - 121) / 24))
+err = max(abs(fx.evaluate(f) - ref(f)) for f in range(1, 146))
+check(err < 1.5e-3, f"in_hold_out: three segments vs curves.value on 145 frames, max error {err:.2e} (range 17)")
+check([round(k.co[0]) for k in fx.keyframe_points] == [1, 25, 121, 145], "in_hold_out: four keys at the requested frames")
+for bad in (dict(frames=(1, 25, 25, 40)), dict(frames=(1, 2, 3)), dict(curves=("ease-out",))):
+    try:
+        anim.in_hold_out(o, "scale", **{**dict(frames=(1, 25, 121, 145), values=(0, 1, 1, 0)), **bad})
+    except ValueError:
+        continue
+    check(False, f"in_hold_out accepted {bad}")
+check(True, "in_hold_out rejects non-increasing frames and wrong counts")
+
+# 3D camera: anim.ease keys a camera object's location and the lens on its data with the cinema curve
+cam = bpy.data.cameras.new("cam")
+cob = bpy.data.objects.new("cam", cam)
+bpy.context.scene.collection.objects.link(cob)
+anim.ease(cob, "location", [(1, (0, -10, 2)), (61, (0, -4, 2))], "cinema")
+anim.ease(cam, "lens", [(1, 24.0), (61, 50.0)], "cinema")
+loc, lens = fc_of(cob, "location", 1), fc_of(cam, "lens")
+err = max(max(abs(loc.evaluate(f) - (-10 + 6 * curves.value("cinema", (f - 1) / 60))) for f in range(1, 62)),
+          max(abs(lens.evaluate(f) - (24 + 26 * curves.value("cinema", (f - 1) / 60))) for f in range(1, 62)) / 26 * 6)
+check(err < 5e-4, f"camera location and lens eased with cinema vs curves.value: max error {err:.2e}")
+speed = [loc.evaluate(f + 1) - loc.evaluate(f) for f in range(1, 61)]
+check(14 <= speed.index(max(speed)) + 1 <= 27, f"camera speed peaks at frame {speed.index(max(speed)) + 2} of 61 (t = {(speed.index(max(speed)) + .5) / 60:.2f})")
+
+# ease_lens: 1/lens follows the curve; optical=False is the plain F-curve
+cam2 = bpy.data.cameras.new("cam2")
+anim.ease_lens(cam2, [(1, 24), (61, 50)], "cinema")
+fl = fc_of(cam2, "lens")
+err = max(abs(1 / fl.evaluate(f) - (1 / 24 + (1 / 50 - 1 / 24) * curves.value("cinema", (f - 1) / 60))) for f in range(1, 62))
+check(err < 1e-6 and len(fl.keyframe_points) == 61, f"ease_lens optical: 1/lens vs curve max error {err:.2e}, 61 keys")
+cam3 = bpy.data.cameras.new("cam3")
+anim.ease_lens(cam3, [(1, 24), (61, 50)], "cinema", optical=False)
+check(len(fc_of(cam3, "lens").keyframe_points) == 2 and abs(fc_of(cam3, "lens").evaluate(31) - (24 + 26 * curves.value("cinema", .5))) < 1e-3,
+      "ease_lens optical=False keeps two keys")
+
+# a ramp with a linear middle segment keeps its Bezier neighbours (Blender used to bend them)
+o2 = newobj("ramp-obj")
+r = curves.ramp([(1, 6, "ease-out-expo"), (3, 1, "linear"), (1, 3, "ease-in-cubic")])
+keys, per = r.keys(1, 121, 0, 500)
+anim.ease(o2, "location", [(f, (v, 0, 0)) for f, v in keys], per)
+fr_ = fc_of(o2, "location", 0)
+err = max(abs(500 * r((f - 1) / 120) - fr_.evaluate(f)) for f in range(1, 122))
+check(err < .05, f"expo / linear / cubic segments keep their shape: max error {err:.3f} of 500")
+o3 = newobj("step-obj")
+anim.ease(o3, "location", [(1, (0, 0, 0)), (21, (10, 0, 0)), (41, (10, 0, 0)), (61, (20, 0, 0))], ["ease-out-cubic", "step", "ease-in-cubic"])
+fs = fc_of(o3, "location", 0)
+err = max(abs(fs.evaluate(f) - 10 * curves.value("ease-out-cubic", (f - 1) / 20)) for f in range(1, 21))
+err2 = max(abs(fs.evaluate(f) - (10 + 10 * curves.value("ease-in-cubic", (f - 41) / 20))) for f in range(41, 62))
+check(err < 1e-3 and err2 < 1e-3, f"Bezier either side of a step segment: max error {max(err, err2):.2e} of 10")
+
 # ------------------------------------------------------------------ result
 print("FAILED:" if FAIL else "ALL PASSED", FAIL if FAIL else "")
 sys.exit(1 if FAIL else 0)

@@ -200,4 +200,25 @@ for builder, params in [('water_surface', {}), ('light_over_art', art_options)]:
         raise AssertionError(f'offscreen {builder} was accepted')
     assert len(bpy.data.scenes) == 1 and bpy.context.scene == sc
     print('PASS keyed frustum check', builder)
+# A camera curve is applied to the position and lens keys of the private scene (checked without rendering).
+from blender2dkits import anim, curves
+probe = bpy.data.scenes.new('camera curve probe')
+ctx = layer3d._Context(probe, RECT)
+cam_spec = layer3d.camera_dolly_zoom([1, 41], [96, 192], lens=36, target=[48, 32, 0], curve='cinema')
+layer3d._camera(ctx, **cam_spec)
+cam_obj = probe.camera
+lens_fc = next(fc for fc in anim._fcurves(cam_obj.data.animation_data.action) if fc.data_path == 'lens')
+err = max(abs(lens_fc.evaluate(f) - (36 + 36 * curves.value('cinema', (f - 1) / 40))) for f in range(1, 42))
+assert err < 1e-3, err
+z_fc = next(fc for fc in anim._fcurves(cam_obj.animation_data.action)
+            if fc.data_path == 'location' and fc.array_index == 2)
+z_expected = lambda f: (96 + 96 * curves.value('cinema', (f - 1) / 40)) * .01
+err_z = max(abs(z_fc.evaluate(f) - z_expected(f)) for f in range(1, 42))
+assert err_z < 1e-4, err_z
+linear = layer3d.camera_dolly_zoom([1, 41], [96, 192], lens=36, target=[48, 32, 0])
+probe2 = bpy.data.scenes.new('camera linear probe')
+layer3d._camera(layer3d._Context(probe2, RECT), **linear)
+lin_fc = next(fc for fc in anim._fcurves(probe2.camera.data.animation_data.action) if fc.data_path == 'lens')
+assert abs(lin_fc.evaluate(21) - 54) < 1e-4 and abs(lens_fc.evaluate(21) - 54) > 5, 'default stays linear, cinema does not'
+print(f'PASS camera curve on position (max {err_z:.1e}) and lens (max {err:.1e}); default keys stay linear', flush=True)
 print('ALL PASS')

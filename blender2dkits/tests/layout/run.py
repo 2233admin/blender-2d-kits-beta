@@ -190,6 +190,146 @@ check(co[50, 40] > 240 and co[50, 48] > 200 and co[50, 65] > 200 and co[110, 140
 check(co[40:100, 170:230].max() == 0, f"callout trim=0.0 produces zero pixels ({co[40:100, 170:230].max():.0f})")
 
 
+# ---------------------------------------------------------------- 7b. new parameters: default ink, reveal_from, trim_from, callout options
+print("== new layout parameters")
+
+
+def render_rgb(tag, build_fn, width=W, height=H):
+    sc = core.new_scene(tag, 1, 1, width=width, height=height, fps=FPS)
+    core.color_layer("bg", (0, 0, width, height), "#000000", z=0)
+    build_fn(sc)
+    return core.pixels(core.render(sc, [1], OUT / tag)[0]).astype(float)
+
+
+def hexrgb(h):
+    return np.array([int(h[i:i + 2], 16) for i in (1, 3, 5)], float)
+
+
+INK_RGB, GRID_RGB = hexrgb(layout.DEFAULT_INK), hexrgb(layout.DEFAULT_GRID)
+check(layout.DEFAULT_INK == "#1F242F" and layout.DEFAULT_GRID == "#999999", "DEFAULT_INK / DEFAULT_GRID keep the old colours")
+pieces = {
+    "frame": lambda sc: layout.frame_layer("d_frame", (20, 20, 100, 80), line_width=4.0, z=2),
+    "bracket": lambda sc: layout.bracket_layer("d_bracket", (20, 20, 100, 80), line_width=4.0, arm_len=30, z=2),
+    "ruler": lambda sc: layout.ruler_layer("d_ruler", (20, 100), (220, 100), major_step=40, line_width=4.0, z=2),
+    "barcode": lambda sc: layout.barcode_layer("d_barcode", (20, 20, 200, 60), count=12, duty=0.7, z=2),
+    "callout": lambda sc: layout.callout_layer("d_callout", (40, 50), (90, 50), (140, 110), line_width=4.0, dot_radius=6, z=2),
+}
+for nm, fn in pieces.items():
+    img = render_rgb("def_" + nm, fn)
+    flat = img.reshape(-1, 3)
+    top = flat[np.argmax(flat.sum(axis=1))]
+    check(np.abs(top - INK_RGB).max() <= 1.5, f"{nm} without color: the brightest pixel is DEFAULT_INK {INK_RGB} (got {top})")
+img = render_rgb("def_grid", lambda sc: layout.grid_layer("d_grid", (20, 20, 200, 140), cols=2, rows=2, line_width=6.0, z=2))
+check(np.abs(img.reshape(-1, 3).max(axis=0) - GRID_RGB).max() <= 1.5, f"grid without color: DEFAULT_GRID {GRID_RGB}")
+layout.DEFAULT_INK = "#ff0000"
+try:
+    img = render_rgb("def_ink_changed", pieces["frame"])
+finally:
+    layout.DEFAULT_INK = "#1F242F"
+check(np.abs(img.reshape(-1, 3).max(axis=0) - np.array([255, 0, 0])).max() <= 1.5, "assigning layout.DEFAULT_INK changes the default for pieces built after it")
+img = render_rgb("def_frame_explicit", lambda sc: layout.frame_layer("e_frame", (20, 20, 100, 80), stroke="#336699", line_width=4.0, z=2))
+check(np.abs(img.reshape(-1, 3).max(axis=0) - hexrgb("#336699")).max() <= 1.5, "an explicit stroke / color still wins over the default")
+
+# grid reveal_from: the swept half is the lit one
+halves = {}
+for side in ("left", "right", "top", "bottom"):
+    img = render_rgb(f"gr_{side}", lambda sc, side=side: layout.grid_layer("g_" + side, (0, 0, W, H), cols=4, rows=4, color="#ffffff", line_width=4.0,
+                                                                    border=True, reveal=0.5, reveal_from=side, z=2))[..., 0]
+    halves[side] = (img[:, :W // 2 - 6].max(), img[:, W // 2 + 6:].max(), img[:H // 2 - 6].max(), img[H // 2 + 6:].max())
+check(halves["left"][0] > 200 and halves["left"][1] == 0, f"grid reveal 0.5 from the left: left lit, right empty {halves['left'][:2]}")
+check(halves["right"][1] > 200 and halves["right"][0] == 0, f"grid reveal 0.5 from the right: right lit, left empty {halves['right'][:2]}")
+check(halves["top"][2] > 200 and halves["top"][3] == 0, f"grid reveal 0.5 from the top: top lit, bottom empty {halves['top'][2:]}")
+check(halves["bottom"][3] > 200 and halves["bottom"][2] == 0, f"grid reveal 0.5 from the bottom: bottom lit, top empty {halves['bottom'][2:]}")
+try:
+    layout.grid_layer("bad_dir", (0, 0, 50, 50), reveal_from="diagonal")
+    check(False, "grid reveal_from='diagonal' rejected")
+except ValueError:
+    check(True, "grid reveal_from='diagonal' rejected")
+
+# frame draw-on start corner and direction (rect (40, 30, 160, 120), trim 0.25 = 140 px of the 560 px perimeter)
+strips = lambda im: {"top": im[28:34, 60:180].mean(), "right": im[40:140, 196:202].mean(), "bottom": im[146:152, 60:180].mean(), "left": im[40:140, 38:44].mean()}
+cases = {("top-left", True): {"top"}, ("bottom-right", True): {"bottom"}, ("top-left", False): {"left"},
+         ("bottom-left", True): {"left"}, ("top-right", True): {"right"}, ("top-right", False): {"top"}}
+for (start, cw), lit in cases.items():
+    img = render_rgb(f"fr_{start}_{cw}", lambda sc, start=start, cw=cw: layout.frame_layer(
+        "f_dir", (40, 30, 160, 120), stroke="#ffffff", line_width=4.0, trim=0.25, trim_from=start, clockwise=cw, z=2))[..., 0]
+    st = strips(img)
+    ok = all((st[k] > 100) == (k in lit) and (k in lit or st[k] < 5) for k in st)
+    check(ok, f"frame trim 0.25 from {start}, {'clockwise' if cw else 'counter-clockwise'}: lit edge(s) {sorted(lit)} (strip means {({k: round(v) for k, v in st.items()})})")
+try:
+    layout.frame_layer("bad_corner", (0, 0, 50, 50), trim_from="middle")
+    check(False, "frame trim_from='middle' rejected")
+except ValueError:
+    check(True, "frame trim_from='middle' rejected")
+img = render_rgb("fr_full_dir", lambda sc: layout.frame_layer("f_full", (40, 30, 160, 120), stroke="#ffffff", line_width=4.0, trim=1.0, trim_from="bottom-left", clockwise=False, z=2))
+check(all(v > 100 for v in strips(img[..., 0]).values()), "frame trim=1 is the full frame whatever the start / direction")
+
+# ruler and barcode reveal_from='end'
+for nm, mk in (("ruler", lambda e: layout.ruler_layer("r_end", (20, 100), (220, 100), major_step=20, minor_div=1, color="#ffffff", line_width=3.0, reveal=0.5, reveal_from=e, z=2)),
+               ("barcode", lambda e: layout.barcode_layer("b_end", (20, 40, 200, 40), count=20, duty=0.8, color="#ffffff", reveal=0.5, reveal_from=e, z=2))):
+    a = render_rgb(f"{nm}_start", lambda sc: mk("start"))[..., 0]
+    b = render_rgb(f"{nm}_end", lambda sc: mk("end"))[..., 0]
+    check(a[:, 20:114].max() > 200 and a[:, 126:222].max() == 0 and b[:, 126:222].max() > 200 and b[:, 20:114].max() == 0,
+          f"{nm} reveal 0.5: from 'start' only the left half, from 'end' only the right half")
+for bad in (lambda: layout.ruler_layer("x", (0, 0), (50, 0), reveal_from="left"), lambda: layout.barcode_layer("x", (0, 0, 50, 10), reveal_from="left")):
+    try:
+        bad()
+        check(False, "reveal_from='left' rejected on ruler / barcode")
+    except ValueError:
+        check(True, "reveal_from='left' rejected on ruler / barcode")
+
+
+# barcode width_range
+def bar_widths(wr=None):
+    args = (0, 0, 400, 20), "horizontal", 40, 5, 0.5, 0.25
+    return np.array([r[2] for r in (layout._barcode_rects(*args, wr) if wr else layout._barcode_rects(*args))])
+
+
+wide, even = bar_widths((0.25, 1.75)), bar_widths((0.99, 1.01))
+check(even.std() / even.mean() < 0.02 < wide.std() / wide.mean(), f"barcode width_range: (0.99, 1.01) gives even bars (cv {even.std() / even.mean():.3f}), the default a spread (cv {wide.std() / wide.mean():.3f})")
+check(np.allclose(wide, bar_widths()), "barcode width_range default (0.25, 1.75) = the old widths")
+try:
+    layout.barcode_layer("bad_wr", (0, 0, 50, 10), width_range=(2, 1))
+    check(False, "barcode width_range (2, 1) rejected")
+except ValueError:
+    check(True, "barcode width_range (2, 1) rejected")
+img = render_rgb("bc_even", lambda sc: layout.barcode_layer("b_even", (20, 40, 200, 40), count=10, duty=0.5, gap=0.0, width_range=(1.0, 1.0), color="#ffffff", z=2))[..., 0]
+row = (img[60, 20:220] > 128).astype(int)
+edges = np.flatnonzero(np.diff(np.r_[0, row, 0]))
+runs = (edges[1::2] - edges[0::2]) if edges.size else np.array([0])
+check(runs.size == 10 and runs.max() - runs.min() <= 1, f"barcode width_range=(1, 1), count 10: ten bars of equal width {runs.tolist()}")
+
+
+# callout options
+def callout_img(tag, **kw):
+    return render_rgb(tag, lambda sc: layout.callout_layer("co_" + tag, (60, 90), (100, 50), (180, 50), color="#ffffff", line_width=3.0, dot_radius=5, z=2, **kw))
+
+
+img = callout_img("colors", ring=True, dot_color="#ff0000", ring_color="#00ff00", ring_radius=14)
+check(img[90, 60, 0] > 200 and img[90, 60, 1] < 30, f"callout dot_color: the dot is red {img[90, 60]}")
+check(img[90, 74, 1] > 150 and img[90, 74, 0] < 60, f"callout ring_color / ring_radius=14: a green ring at 14 px {img[90, 74]}")
+check(img[50, 140].min() > 200, f"callout colour still paints the leader white {img[50, 140]}")
+base = callout_img("colors0", ring=True)
+check(base[90, 60].min() > 200 and base[90, 70].min() > 100, f"callout without the new options: dot and ring in the one colour {base[90, 60]} {base[90, 70]}")
+pop = callout_img("pop", trim=0.05, dot_color="#ff0000")[93, 57, 0]
+fade = callout_img("fade", trim=0.05, appear="fade", dot_color="#ff0000")[93, 57, 0]
+full = callout_img("full", trim=0.05, appear="pop", dot_color="#ff0000")[93, 57, 0]
+check(100 <= pop <= 150 and 5 <= fade <= 22 and abs(full - pop) <= 1, f"callout appear: 'pop' = half-bright dot at trim 0.05 ({pop:.0f}), 'fade' follows trim ({fade:.0f})")
+check(callout_img("fade0", trim=0.0, appear="fade")[40:100, 40:100].max() == 0, "callout appear='fade' at trim 0 draws nothing")
+caps = {}
+for cap in ("butt", "round", "square"):
+    im = render_rgb("cap_" + cap, lambda sc, cap=cap: layout.callout_layer("co_cap", (40, 90), (60, 90), (150, 90), color="#ffffff", line_width=16.0, dot_radius=0, ring=False, linecap=cap, z=2))[..., 0]
+    caps[cap] = (im[90, 154], im[84, 156])                    # on the axis just past the end / near the cap corner
+check(caps["butt"][0] < 20 and caps["round"][0] > 150 and caps["square"][1] > 150 and caps["round"][1] < 80,
+      f"callout linecap: butt ends at the point {caps['butt']}, round bulges {caps['round']}, square keeps its corner {caps['square']}")
+for bad in ({"linecap": "arrow"}, {"appear": "grow"}):
+    try:
+        layout.callout_layer("bad", (0, 0), (10, 0), (20, 0), **bad)
+        check(False, f"callout {bad} rejected")
+    except ValueError:
+        check(True, f"callout {bad} rejected")
+
+
 # ---------------------------------------------------------------- 8. key_reveal + parent + readback + save/reopen
 print("== key_reveal, parent, readback, save/reopen")
 sc = core.new_scene("persist", 1, 5, width=W, height=H, fps=FPS)

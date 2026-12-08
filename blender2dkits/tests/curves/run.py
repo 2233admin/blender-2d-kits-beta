@@ -19,6 +19,80 @@ if sys.argv[1:2] == ['--plain-preview']:
     curves.preview_png(names, sys.argv[2])
     sys.exit(0)
 
+if sys.argv[1:2] == ['--plain-value']:
+    # curves.value / remap / ramp / optical_zoom with no bpy at all.
+    assert 'bpy' not in sys.modules
+    sys.modules['bpy'] = None
+    import numpy as np
+
+    def ok(cond, message):
+        print(('PASS ' if cond else 'FAIL ') + message, flush=True)
+        if not cond:
+            raise AssertionError(message)
+
+    every = [*curves.PRESETS, *curves._NATIVE, 'linear', 'ease', 'ease-in', 'ease-out', 'ease-in-out', 'easeOutCubic',
+             (.2, 1.4, .3, 1), 'cubic-bezier(.3,0,.1,1)', ('elastic-out', {'amplitude': 1.2, 'period': 6}),
+             {'name': 'back-out', 'back': 2.2}]
+    ts = np.linspace(0, 1, 41)
+    worst = 0.
+    for name in every:
+        scalar = np.array([curves.value(name, float(t)) for t in ts])
+        array = curves.value(name, ts)
+        worst = max(worst, float(np.abs(scalar - array).max()))
+        ok(curves.value(name, 0) == 0.0 and curves.value(name, 1) == 1.0 and array[0] == 0.0 and array[-1] == 1.0,
+           f'value({name!r}) hits 0 and 1 at the ends')
+    ok(worst < 1e-9, f'scalar and array paths agree on {len(every)} curves, max {worst:.2e}')
+    ok(curves.value('linear', .3) == .3 and curves.value('ease-out-cubic', 2) == 1.0 and curves.value('pop', -1) == 0.0,
+       'value clips t to 0..1')
+    ok(curves.value('ease-out-cubic', np.full((2, 3), .5)).shape == (2, 3), 'array shape is kept')
+    for bad in ('no-such-curve', (0, 0, 1), 'cubic-bezier(2,0,1,1)'):
+        try:
+            curves.value(bad, .5)
+        except ValueError:
+            continue
+        raise AssertionError(f'{bad!r} accepted')
+    # Cinema curves: speed peak position and size, measured on 1001 samples.
+    for name in ('cinema', 'cinema-push', 'cinema-long'):
+        speed = np.array(curves.speed_profile(name, 1001))
+        peak = int(speed.argmax()) / 1000
+        ok(.30 <= peak <= .44 and speed[0] < .01 and speed[-1] < .2,
+           f'{name}: speed peak {speed.max():.2f}x mean at t={peak:.3f}, start speed {speed[0]:.3f}, end speed {speed[-1]:.3f}')
+    # remap
+    ok(curves.remap(5, 10, 28) == 0.0 and curves.remap(40, 10, 28) == 1.0
+       and abs(curves.remap(19, 10, 28, 'linear') - .5) < 1e-12, 'remap holds before and after, linear midpoint')
+    arr = curves.remap(np.arange(8, 32, 4), 10, 28, 'ease-out-expo', 0, 100)
+    ok(arr[0] == 0 and arr[-1] == 100 and np.all(np.diff(arr) >= 0), 'remap on an array, scaled to 0..100')
+    ok(abs(curves.remap(30, 10, 28, 'linear', clamp=False) - 20 / 18) < 1e-9
+       and abs(curves.remap(10, 10, 28, 'linear', 5, 7) - 5) < 1e-12, 'remap clamp=False extends the end speed')
+    ok(abs(curves.remap(34, 10, 28, 'ease-out-expo', clamp=False) - 1) < .01, 'remap clamp=False after a soft landing holds still')
+    # ramp: fast in, slow show, fast out
+    r = curves.ramp([(1, 6, 'ease-out-expo'), (3, 1, 'linear'), (1, 3, 'ease-in-cubic')])
+    ok([round(k[0], 9) for k in r.knots] == [0, .2, .8, 1] and [round(k[1], 9) for k in r.knots] == [0, .6, .7, 1],
+       'ramp knots from shares')
+    ok(abs(r(0.2) - .6) < 1e-12 and abs(r(.8) - .7) < 1e-12 and r(0) == 0 and r(1) == 1, 'ramp passes through its knots')
+    t = np.linspace(0, 1, 11)
+    ok(np.allclose(r(t), [r(float(x)) for x in t], atol=1e-12) and np.all(np.diff(r(t)) >= 0), 'ramp scalar = array, monotonic')
+    speed = np.array(r.speed(1001))
+    ok(speed[200:800].max() < .6 and speed[:200].max() > 3 and speed[800:].max() > 3,
+       f'ramp speed: show section {speed[200:800].max():.2f}x, entry peak {speed[:200].max():.2f}x, exit peak {speed[800:].max():.2f}x')
+    keys, per = r.keys(1, 121, 0, 500)
+    ok(keys == [(1.0, 0.0), (25.0, 300.0), (97.0, 350.0), (121.0, 500.0)] and per == ['ease-out-expo', 'linear', 'ease-in-cubic'],
+       'ramp.keys gives knot frames, values and per-segment curves')
+    for bad in ([], [(0, 1)], [(1, 0), (1, 0)], [(1,)]):
+        try:
+            curves.ramp(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f'ramp({bad!r}) accepted')
+    # optical zoom: 1/lens follows the curve, lens does not
+    zoom = curves.optical_zoom([(1, 24), (61, 50)], 'cinema', step=1)
+    ok(len(zoom) == 61 and zoom[0] == (1.0, 24.0) and abs(zoom[-1][1] - 50) < 1e-9, 'optical_zoom 61 keys, both ends exact')
+    err = max(abs(1 / l - (1 / 24 + (1 / 50 - 1 / 24) * curves.value('cinema', (f - 1) / 60))) for f, l in zoom)
+    ok(err < 1e-12, f'optical_zoom: 1/lens equals the curve, max {err:.2e}')
+    mid = dict(zoom)[31.0]
+    ok(abs(mid - (24 + 26 * curves.value('cinema', .5))) > .5, f'optical_zoom differs from a direct lens interpolation ({mid:.2f} mm at mid)')
+    sys.exit(0)
+
 import bpy
 from blender2dkits import anim, core, readback
 from blender2dkits.tools.run import python_exe
@@ -95,6 +169,45 @@ for case in cases:
     errors[str(case)] = max(abs(value - quad.evaluate(1 + i/4)) for i, value in enumerate(values))
 worst = max(errors, key=errors.get)
 check(errors[worst] < 2e-6, f'{len(cases)} native curves vs Blender, max error {errors[worst]:.8g} ({worst})')
+
+# curves.value against Blender's own F-curve evaluation on a two-key, 30-frame, unit-change segment (object location,
+# which has no soft minimum; empty_display_size clamps its keys at 0.0001).
+vobj = bpy.data.objects.new('Value test', None)
+bpy.context.scene.collection.objects.link(vobj)
+
+
+def blender_error(spec, n=120):
+    anim.ease(vobj, 'location', [(1, (0., 0, 0)), (31, (1., 0, 0))], spec)
+    f = next(fc for fc in anim._fcurves(vobj.animation_data.action) if fc.data_path == 'location' and fc.array_index == 0)
+    return max(abs(curves.value(spec, i / n) - f.evaluate(1 + 30 * i / n)) for i in range(n + 1))
+
+
+bezier_cases = [*curves.PRESETS, 'ease', 'ease-in', 'ease-out', 'ease-in-out', 'easeOutCubic', (.2, 1.4, .3, 1),
+                'cubic-bezier(.3,0,.1,1)']
+native_cases = [*curves._NATIVE, ('back-in-out', {'back': 3.2}), ('elastic-out', {'amplitude': 1.4, 'period': 6.5})]
+bezier_errors = {str(c): blender_error(c) for c in bezier_cases}
+native_errors = {str(c): blender_error(c) for c in native_cases}
+worst_b, worst_n = max(bezier_errors, key=bezier_errors.get), max(native_errors, key=native_errors.get)
+check(bezier_errors[worst_b] < 1e-4,
+      f'curves.value vs Blender F-curve, {len(bezier_cases)} Bezier curves incl. cinema: max error {bezier_errors[worst_b]:.3g} ({worst_b})')
+check(native_errors[worst_n] < 2e-5,
+      f'curves.value vs Blender F-curve, {len(native_cases)} native curves: max error {native_errors[worst_n]:.3g} ({worst_n})')
+
+# A ramp written as keys reproduces the ramp function in Blender.
+r = curves.ramp([(1, 6, 'ease-out-expo'), (3, 1, 'linear'), (1, 3, 'ease-in-cubic')])
+keys, per = r.keys(1, 121, 0, 500)
+vobj = bpy.data.objects.new('Ramp test', None)
+bpy.context.scene.collection.objects.link(vobj)
+anim.ease(vobj, 'location', [(fr, (v, 0, 0)) for fr, v in keys], per)
+f = next(fc for fc in anim._fcurves(vobj.animation_data.action) if fc.data_path == 'location' and fc.array_index == 0)
+error = max(abs(500 * r((fr - 1) / 120) - f.evaluate(fr)) for fr in range(1, 122))
+check(error < .01, f'ramp as keyframes vs ramp function over 121 frames: max error {error:.3g} (range 500)')
+
+# value / remap / ramp / optical_zoom need no bpy.
+result = subprocess.run([python_exe(), str(Path(__file__).resolve()), '--plain-value'], capture_output=True, text=True, timeout=60)
+print(result.stdout, end='')
+check(result.returncode == 0, 'curves.value, remap, ramp and optical_zoom run in plain Python (bpy blocked)'
+      + (result.stderr[-400:] if result.returncode else ''))
 
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp)

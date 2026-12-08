@@ -283,6 +283,59 @@ fz = check.curve(ks, ['ease-in-out', (0.2, 1.4, 0.6, 1.0)])
 T.expect('curve(): keys hit exactly, holds outside, per-segment easing',
          fz(1) == 0 and abs(fz(10) - 100) < 1e-9 and abs(fz(20) - 40) < 1e-9 and fz(-5) == 0 and fz(99) == 40 and abs(fz(5.5) - 50) < 1e-6 and fz(12) > 40)
 
+# named curves: everything `curves` accepts (presets, aliases, native names), not only the CSS six
+from blender2dkits import curves
+
+
+def ref_bezier(c, t):
+    """Independent reference: a dense sampling of the cubic-bezier (x is monotone for x1, x2 in 0..1), linear interpolation."""
+    x1, y1, x2, y2 = c
+    u = np.linspace(0.0, 1.0, 400001)
+    xs = 3 * (1 - u) ** 2 * u * x1 + 3 * (1 - u) * u * u * x2 + u ** 3
+    ys = 3 * (1 - u) ** 2 * u * y1 + 3 * (1 - u) * u * u * y2 + u ** 3
+    return float(np.interp(t, xs, ys))
+
+
+ts = np.linspace(0, 1, 21)
+worst, bad = 0.0, []
+for name, pts in curves.PRESETS.items():
+    fn = check.curve([(0, 0.0), (1, 1.0)], name)
+    err_n = max(abs(fn(t) - ref_bezier(pts, t)) for t in ts)
+    worst = max(worst, err_n)
+    if err_n > 1e-4:
+        bad.append(name)
+T.expect(f'check.curve takes every curves preset by name ({len(curves.PRESETS)} names) = an independent cubic-bezier sampling',
+         not bad and worst < 1e-4, got=worst, want='< 1e-4', detail=str(bad))
+T.expect("check.curve('ease-out-expo') is not the CSS ease-out: it lands much earlier",
+         check.curve([(0, 0.0), (1, 100.0)], 'ease-out-expo')(0.3) > check.curve([(0, 0.0), (1, 100.0)], 'ease-out')(0.3) + 15)
+T.expect("check.curve: the no-dash alias 'easeoutexpo' and any case resolve like 'ease-out-expo'",
+         abs(check.curve([(0, 0.0), (1, 1.0)], 'EaseOutExpo')(0.2) - check.curve([(0, 0.0), (1, 1.0)], 'ease-out-expo')(0.2)) < 1e-12)
+T.expect('check.curve: per-segment list mixing a CSS name, a preset and four numbers',
+         abs(check.curve([(0, 0.0), (10, 10.0), (20, 20.0)], ['ease-out', 'ease-in-out-cubic'])(15) - (10 + 10 * ref_bezier(curves.PRESETS['ease-in-out-cubic'], 0.5))) < 1e-4)
+for bad_name in ('no-such-curve', 'ease-sideways-expo', ''):
+    try:
+        check.curve([(0, 0.0), (1, 1.0)], bad_name)
+        raised = False
+    except ValueError as e:
+        raised = 'unknown curve' in str(e)
+    T.expect(f'check.curve({bad_name!r}) raises ValueError: unknown curve', raised)
+if hasattr(curves, 'value'):
+    # with curves.value: same numbers as curves.value for presets, native names and option forms
+    worst2 = 0.0
+    for name in list(curves.PRESETS) + ['back-out', 'elastic-out', 'bounce-out', 'sine-in-out', ('elastic-out', {'amplitude': 1.0, 'period': 3.0})]:
+        fn = check.curve([(0, 0.0), (1, 1.0)], name)
+        worst2 = max(worst2, max(abs(fn(t) - curves.value(name, float(t))) for t in ts))
+    T.expect('check.curve == curves.value for presets, native names (back / elastic / bounce / sine) and the option form',
+             worst2 < 1e-9, got=worst2, want='< 1e-9')
+    T.expect("check.curve('back-out') overshoots 1 like the native easing", max(check.curve([(0, 0.0), (1, 1.0)], 'back-out')(t) for t in ts) > 1.05)
+else:
+    try:
+        check.curve([(0, 0.0), (1, 1.0)], 'back-out')
+        raised = False
+    except ValueError as e:
+        raised = 'curves.value' in str(e)
+    T.expect("without curves.value a native name raises a ValueError that names curves.value", raised)
+
 # ------------------------------------------------------------------------------------------------ 7. report
 r = check.Report('inner', json=OUT / 'inner.json', echo=False)
 r.pixel(bp, 5, 5, '#36c5f0')
@@ -346,11 +399,11 @@ if IN_BLENDER:
     T.add(check.curve_error(trk, 'y0', lambda f: 20.0, tol=0.6, name='render: mover y0 constant'))
     # check.curve vs anim.cubic_bezier_value on every preset and custom curves
     worst = 0.0
-    for cv in list(anim.PRESETS) + [(0.2, 1.5, 0.7, 1.0), (0.5, -0.4, 0.5, 1.4), 'cubic-bezier(.1,.9,.2,1)']:
+    for cv in list(anim.PRESETS) + list(curves.PRESETS) + [(0.2, 1.5, 0.7, 1.0), (0.5, -0.4, 0.5, 1.4), 'cubic-bezier(.1,.9,.2,1)']:
         fn = check.curve([(0, 0.0), (1, 1.0)], cv)
         for t in np.linspace(0, 1, 101):
             worst = max(worst, abs(fn(t) - anim.cubic_bezier_value(cv, float(t))))
-    T.expect('check.curve == anim.cubic_bezier_value (all presets + custom)', worst < 1e-6, got=worst, want='< 1e-6')
+    T.expect('check.curve == anim.cubic_bezier_value (CSS names, every curves preset, custom)', worst < 1e-6, got=worst, want='< 1e-6')
     sh = check.compare_sheet([(paths[0], paths[1]), (paths[1], paths[4])], OUT / 'real_sheet.png', frames=[1, 2], tile_w=320, cols=1,
                              zoom=(100, 150, 120, 80))
     T.add(sh)

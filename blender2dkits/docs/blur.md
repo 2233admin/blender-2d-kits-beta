@@ -31,9 +31,9 @@ leaves `Extend Bounds` off. Keyframe sigma on a group node's `Sigma` input or dr
 ## Example
 
 ```python
-import os, sys
-sys.path.insert(0, os.environ["BL_LAB_ROOT"])
-from blender2dkits import blur
+from blender2dkits import blur      # the folder that contains the blender2dkits package must be on sys.path
+# BL_LAB_ROOT, set by tools/run.py (and read by the test scripts), is exactly that folder: the repository's parent. Started Blender
+# yourself? Put the folder on sys.path (or install the package); the variable itself is not needed.
 
 # inside a compositor tree `tree` with a layer output `layer`:
 sig = blur.face_referenced_sigma(face_sigma=4.0, multiple=3, asset_sigma=6.0)   # extra blur for a pre-blurred asset

@@ -5,12 +5,15 @@ for the per-layer stack (`docs/fx.md`) and one layer builder.
 
 ```python
 from blender2dkits import core, fx, lookfx          # importing lookfx registers the effects
-L = core.image_layer("hero", path, rect, effects=[
-    fx.ae_glow(0.6, 12, 1.5),                        # AE Glow: threshold, radius px, intensity
-    fx.hue_saturation(30, -20, 0),                   # AE Hue/Saturation: hue deg, saturation, lightness
-    fx.curves(rgb=[(0, 0), (0.5, 0.62), (1, 1)]),    # AE Curves, points 0..1
-    fx.film_grain(1.0, 1.5)])                        # Resolve Film Grain / AE Add Grain: intensity, size px
-fx.of(L)[0].key("intensity", 0.0, 1, curve="ease-out"); fx.of(L)[0].key("intensity", 1.5, 20)
+# A local glow on ONE object, a faint overlay grain on the background, nothing full-frame and opaque:
+lamp = core.image_layer("lamp", lamp_png, (820, 300, 280, 420), z=3, effects=[
+    fx.ae_glow(threshold=0.85, radius=14, intensity=0.6, colors="ab",     # AE Glow: only the brightest part of THIS layer
+               color_a="#fff4d6", color_b="#ffb55a")])                    # core / faint edge colour: pick them from the picture
+sky = core.image_layer("sky", sky_png, (0, 0, 1920, 1080), z=1, effects=[
+    fx.film_grain(0.5, 1.5, blend="overlay")])                            # overlay: no grain on pure black / white, low strength
+core.image_layer("title", title_png, (120, 760, 900, 160), z=4, opacity=0.9, effects=[
+    fx.curves(rgb=[(0, 0), (0.5, 0.56), (1, 1)], mix=0.6)])               # AE Curves, points 0..1, only 60 % of the curve
+fx.of(lamp)[0].key("intensity", 0.0, 1, curve="ease-out"); fx.of(lamp)[0].key("intensity", 0.6, 20)
 
 N = lookfx.fractal_noise_layer("noise", (0, 0, 1920, 1080), scale=200, complexity=5)
 lookfx.key_fractal_noise(N, evolution=0, frame=1, curve="linear"); lookfx.key_fractal_noise(N, evolution=720, frame=120)
@@ -23,6 +26,23 @@ lookfx.key_fractal_noise(N, evolution=0, frame=1, curve="linear"); lookfx.key_fr
 | `fx.curves` | AE Curves, Resolve Custom Curves, Fusion Color Curves | RGB Curves (`CompositorNodeCurveRGB`), Premul Key |
 | `fx.film_grain` | Resolve Film Grain, AE Add Grain, Fusion Film Grain | Image Coordinates, Noise Texture (4D), Scene Time, Math, Blur |
 | `lookfx.fractal_noise_layer` | AE Fractal Noise, Fusion Fast Noise | material: node group `blender2dkits.fractal_noise` (Noise Texture 4D, Math) |
+
+**What each effect changes, and how to match it to the picture's main colour.** These effects work on the layer they sit on and read
+its own pixels; none knows what is behind it. Check the numbers before you stack them.
+
+| effect | what it changes | matching it to the picture |
+|---|---|---|
+| `ae_glow` | every pixel whose luma is above `threshold` blooms into its surroundings, in its own colours (`colors='original'`) or in `color_a` / `color_b` | **A bright sky glows as a whole.** A pale-blue sky `#bfe3ff` has luma 0.87, so the default `threshold=0.6` (+ intensity 1, add) pushes the entire sky toward white. Put the glow on a layer that holds only the bright object, or raise `threshold` above the sky's luma (0.9 here), or lower `intensity` and use `operation='screen'`. On a cold picture use `colors='ab'` with a pale cold core (`#e8f4ff`) and a mid blue edge (`#5aa0e6`) |
+| `hue_saturation` | `hue` turns every hue; `saturation` and `lightness` act on every pixel; `colorize=1` throws the picture's colours away and makes it one hue | On a blue-and-white picture keep `hue` at 0 (a +30 turn pushes the sky toward cyan-green); to cool a warm object use a small negative `saturation` instead of `colorize` |
+| `curves` | the tone of the whole layer (master) or of one channel | Lift the master a little (`(0.5, 0.56)`), or pull the red channel down to cool a picture; `mix` below 1 keeps part of the original |
+| `film_grain` | adds `d = intensity * 0.04 * w(L) * grain` to every pixel: lifts pure black (mean about +12 at intensity 3) and is the same strength on all tones | Use `blend='overlay'` (grain 0 at pure black and white, full at mid grey) or `'soft_light'` (half of that); `intensity` 0.3-0.8 for a subtle layer. On a bright sky keep `highlights` low |
+
+**Separable parts** (each can be used alone):
+
+- `ae_glow`: `composite='none'` returns only the glow (put it on its own layer with `blend='screen'`); `colors='ab'` replaces the picture's colours with two of yours; `dimensions='horizontal'` / `'vertical'` makes a one-axis streak.
+- `hue_saturation`: `hue`, `saturation`, `lightness` and `colorize` are independent; leave the others at 0.
+- `curves`: `rgb`, `r`, `g`, `b` are independent curves; `mix` is the share of the curved colour.
+- `film_grain`: grain alone = `film_grain` on a flat mid-grey layer (`#808080`) used as an `overlay` / `soft-light` layer on top of the picture; `saturation`, `shadows`, `midtones`, `highlights` shape it; `blend` chooses how it goes on.
 
 Every numeric parameter is keyable (`fx.of(L)[i].key(param, value, frame, curve=)`; for the noise layer `key_fractal_noise`).
 Choices (modes, colours, curve points) are static: change them with `fx.set`. All work on sRGB code values of the straight colour,
@@ -116,7 +136,7 @@ pixel-exact AE curve, sample it and use `fx.component_transfer(r=('table', ...))
 
 Not covered: AE's alpha curve (use `fx.component_transfer(a=...)`), Resolve's luma-only Y curve and soft clip.
 
-## `film_grain(intensity=1, size=1, softness=0, saturation=0, shadows=1, midtones=1, highlights=1, seed=0, animated=1)`
+## `film_grain(intensity=1, size=1, softness=0, saturation=0, shadows=1, midtones=1, highlights=1, seed=0, animated=1, blend='add')`
 
 Resolve Film Grain / AE Add Grain / Fusion Film Grain. Grain is a 4D Noise Texture evaluated in the compositor:
 
@@ -125,8 +145,15 @@ Resolve Film Grain / AE Add Grain / Fusion Film Grain. Grain is a 4D Noise Textu
 - `W` = scene frame (Compositor **Scene Time** node) + 1000 x seed. Each frame lands on its own lattice layer of the 4D noise, so
   frames are uncorrelated (r = 0.00, measured) and no keys or drivers are needed. `animated=0` uses `W = 1000 x seed`: one held pattern.
 - grain = `(n - 0.5) / 0.1109` (unit stdev); `saturation` 0 = one noise for R, G and B, 1 = independent G and B noises.
-- straight colour `c = clamp(c + intensity * GRAIN_STDEV * w(L) * grain)`, `GRAIN_STDEV = 0.04` (10 code values at intensity 1,
+- straight colour `c = clamp(c + d)`, `d = intensity * GRAIN_STDEV * w(L) * grain`, `GRAIN_STDEV = 0.04` (10 code values at intensity 1,
   a look guess near AE's default), `w(L) = shadows (1 - L)^2 + midtones 2 L (1 - L) + highlights L^2` (`L` = Rec.709 luma). Alpha unchanged.
+- `blend` (static) decides how `d` goes onto `c`:
+
+| `blend` | result | pure black / white | mid grey 0.5 |
+|---|---|---|---|
+| `'add'` (default) | `c + d` | black is lifted (a black layer at intensity 3: mean +12, tested), white clips | full strength |
+| `'overlay'` | `c + 2 d min(c, 1 - c)` (the overlay of a grey `0.5 + d`) | unchanged (exactly 0 / 255, tested) | full strength; 0.2 of it at `c = 0.1` |
+| `'soft_light'` | `c + 2 d c (1 - c)` | unchanged | half strength (0.50, tested) |
 - `softness` = Gaussian sigma (px) on the grain. It is a plain blur, so it also weakens the grain. Measured stdev ratios:
 
 | size | softness | stdev kept |
@@ -143,8 +170,7 @@ Resolve Film Grain / AE Add Grain / Fusion Film Grain. Grain is a 4D Noise Textu
 | Resolve Film Grain | Grain Strength / Grain Size / Softness / Saturation / Shadows, Midtones, Highlights | `intensity` / `size` / `softness` / `saturation` / tonal weights |
 | Fusion Film Grain | Strength / Size / Softness / Monochrome / Seed, Lock Seed | `intensity` / `size` / `softness` / `saturation=0` / `seed` / `animated=0` |
 
-Not covered: presets (film stocks), aspect ratio, per-channel size, Animation Speed other than 0 / 1, overlay / soft-light
-blending (the grain is added).
+Not covered: presets (film stocks), aspect ratio, per-channel size, Animation Speed other than 0 / 1.
 
 ## `fractal_noise_layer(name, rect, fractal_type='basic', contrast=100, brightness=0, scale=100, complexity=6, sub_influence=70, sub_scaling=56, evolution=0, offset=None, rotation=0, invert=False, seed=0, colors=None, z=1, ...)`
 

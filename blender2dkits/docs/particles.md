@@ -16,11 +16,27 @@ particles.bake()                           # 改过输入或关键帧后重新�
 core.render(sc, range(1, 61), 'out')
 ```
 
+粒子层是一个普通的层：可以放在任意层之上、之下或某个分组里，用 `rect` 只盖一小块，`effects=`、蒙版、遮罩、`blend` 都照常能用。它不会改变下面的画面，只在粒子所在处加东西。
+
+**颜色怎么取：** 上面例子里的 `#ffd27a`、`#ff8a3d` 是占位，不是默认值（默认是 `#ffffff`）。粒子色请取自当前画面的主色：亮色点缀取画面里最亮的强调色，暗背景上的发光用 `blend='screen'` 或 `'add'`；**亮底上不要用 `screen` / `add`**（加亮亮底几乎看不见），改用 `blend='normal'` 或 `'multiply'`，颜色取画面的深色或对比色，例如：
+
+```python
+# 浅色底：深色碎屑，不发光。blend 用 normal，颜色取画面里的深色，softness 让圆点边缘柔和（尘粒、颗粒感）
+particles.emitter_layer('dust', (0, 0, 1920, 1080), (1, 120), rate=2, seed=3, emitter=('rect', 0, 0, 1920, 1080),
+                        speed=0.6, direction=-90, spread=360, life=90, size=(10, 3), alpha=0.5, fade_in=0.2, fade_out=0.4,
+                        color=['#3a3226', '#6b5a43'], softness=0.7, blend='normal', z=8)
+
+# 暗底：多色渐变的火星，颜色沿寿命依次走过 4 个色标，screen 叠亮
+particles.emitter_layer('embers', None, (1, 120), rate=6, emitter=('line', 200, 1000, 1700, 1000), speed=5, spread=40,
+                        life=70, size=(8, 2), fade_out=0.4, color=['#fff1c9', '#ffb347', '#d9481c', '#3b1a12'], color_life='stops',
+                        blend='screen', z=8)
+```
+
 ## API
 
 | 调用 | 作用 |
 |---|---|
-| `emitter_layer(name, rect=None, frames=None, rate=None, count=None, seed=0, emitter=None, emit=None, speed=5, speed_jitter=0, direction=-90, spread=0, gravity=0, drag=0, life=30, life_jitter=0, size=4, size_jitter=0, alpha=1, fade_in=0, fade_out=0, color='#ffffff', color_life=False, shape='circle', stretch=1, sprite=None, tint=False, rotation=0, rotation_jitter=0, spin=0, spin_jitter=0, align=False, flip=0, flip_jitter=0, z=1, opacity=1, blend='normal', effects=None, collection=None, scene=None, bake_now=True)` -> `core.Layer` | 建发射器层，默认当场烘焙 |
+| `emitter_layer(name, rect=None, frames=None, rate=None, count=None, seed=0, emitter=None, emit=None, speed=5, speed_jitter=0, direction=-90, spread=0, gravity=0, drag=0, life=30, life_jitter=0, size=4, size_jitter=0, alpha=1, fade_in=0, fade_out=0, color='#ffffff', color_life=False, shape='circle', stretch=1, sprite=None, tint=False, rotation=0, rotation_jitter=0, spin=0, spin_jitter=0, align=False, flip=0, flip_jitter=0, z=1, opacity=1, blend='normal', effects=None, collection=None, scene=None, bake_now=True, softness=0.0, tint_mode=None)` -> `core.Layer` | 建发射器层，默认当场烘焙 |
 | `bake(target=None, scene=None, force=False)` -> 名字列表 | 烘焙一个层，或场景里所有粒子层。输入、关键帧、帧范围都没变的层跳过（`force=True` 强制） |
 | `is_baked(target, scene=None)` | 当前的烘焙是否对得上现在的输入和关键帧 |
 | `evaluate(target, frame, scene=None)` -> dict | Blender 算出来的这一帧的粒子（读求值后的几何体）：`id x y w h rotation alpha t color`，按绘制顺序 |
@@ -54,7 +70,9 @@ core.render(sc, range(1, 61), 'out')
 | `alpha` | 0..1 | 每个粒子的不透明度；整层的是 `opacity` |
 | `fade_in`, `fade_out` | 寿命比例 | 线性淡入、淡出占寿命的多少，0 = 不淡 |
 | `color` | CSS 颜色 | 一个，或最多 4 个的列表（每个粒子随机挑一个） |
-| `color_life` | | True：从第 1 个颜色渐变到第 2 个 |
+| `color_life` | | True：从第 1 个颜色渐变到第 2 个；`'stops'`：依次走过给出的全部颜色（2 到 4 个，等距），例如火星 白 -> 橙 -> 红 -> 暗红 |
+| `softness` | 0..1 | 只对圆形粒子：边缘淡出占半径的比例。0（默认）= 原来的 1 px 硬边；1 = 从中心到边缘的柔和光斑。方块、长条、贴图的边不变 |
+| `tint_mode` | | 贴图粒子怎么吃颜色：`'multiply'`、`'screen'`、`'add'`、`'flat'`（整张贴图的形状涂成纯色，当剪影用）。给了就等于 `tint=True`；默认 None = 原来的行为（`tint=True` 是相乘） |
 | `shape` | | `'circle'`、`'square'`、`'streak'`（沿速度方向的长条，长 `size + 速度 × stretch`）、`'sprite'` |
 | `stretch` | 帧 | 长条拖尾：最近 `stretch` 帧走过的距离 |
 | `sprite` | 路径 | 一张 PNG，画 `size` px 宽，高按原图比例；给了就是 `'sprite'`。`tint=True` 乘粒子颜色 |
@@ -74,8 +92,8 @@ core.render(sc, range(1, 61), 'out')
 | 发射器 | `Emitter`（下拉：Point / Line / Rect / Circle / Ring / Path）、`Emitter Object`（Path 用的曲线物体）、`P1`、`P2`、`Radius` |
 | 运动 | `Speed`、`Speed Jitter`、`Direction`、`Spread`、`Radial`、`Gravity`、`Drag` |
 | 寿命和外观 | `Life`、`Life Jitter`、`Size Start`、`Size End`、`Size Jitter`、`Alpha`、`Fade In`、`Fade Out` |
-| 颜色 | `Color 1`..`Color 4`、`Color Count`、`Color Over Life` |
-| 形状 | `Shape`（下拉：Circle / Square / Streak / Sprite）、`Stretch`、`Sprite Aspect`、`Tint` |
+| 颜色 | `Color 1`..`Color 4`、`Color Count`、`Color Over Life`、`Color Stops`（勾上 = 寿命内依次走过全部 `Color Count` 个颜色）、`Softness`（圆形软边） |
+| 形状 | `Shape`（下拉：Circle / Square / Streak / Sprite）、`Stretch`、`Sprite Aspect`、`Tint`、`Tint Mode`（0 相乘 / 1 滤色 / 2 相加 / 3 纯色） |
 | 角度 | `Rotation`、`Rotation Jitter`、`Spin`、`Spin Jitter`、`Align`、`Flip`、`Flip Jitter` |
 | 其他 | `Material`（层材质，别动）、`FPS`（场景帧率，`Delta Time` 是秒，要换成帧） |
 

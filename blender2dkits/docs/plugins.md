@@ -63,6 +63,7 @@ def badge(name, rect, color, z=1):
 | `version` | 是 | 版本字符串，如 `"1.2.0"`。只比较开头的数字部分 |
 | `min_toolkit` | 否 | 最低的 blender2dkits 版本。比当前版本新就拒绝加载，而且在导入任何代码之前就拒绝 |
 | `effects` | 否 | 插件注册的效果 id。用于：没有记录的老场景按效果 id 找插件；声明了却没注册会发 `PluginWarning` |
+| `requires` | 否 | 本插件要先加载的别的插件 id 列表（字符串）。加载本插件的代码之前先 `load` 它们；本插件从别的插件的效果派生时用，见 [forge.md](forge.md) |
 | `layers` | 否 | 图层函数的名字。只是说明，`Plugin.layers` 里能看到 |
 | `doc` | 否 | 一句话说明 |
 | `techniques` | 否 | 插件目录中的 JSON 目录文件名。发现结果给出其路径，供[通用手法解析器](techniques.md)读取。 |
@@ -105,7 +106,7 @@ def badge(name, rect, color, z=1):
 | 插件 id | 在 `discover()` 的结果里找 |
 | 模块名 | `sys.path` 上能导入的模块 |
 
-`plugins.discover()` 列出能加载的插件，不导入：先 `$BLENDER2DKITS_PLUGIN_PATH` 里的文件夹（按顺序），再 Python 入口点。
+`plugins.discover()` 列出能加载的插件，不导入：先 `$BLENDER2DKITS_PLUGIN_PATH` 里的文件夹（按顺序），再项目的 `k2d_local` 文件夹（`forge.use(项目)` 登记的，和 .blend 旁边的 `k2d_local`，见 [forge.md](forge.md)），再 Python 入口点。
 
 | 来源 | 写法 |
 |---|---|
@@ -122,7 +123,7 @@ def badge(name, rect, color, z=1):
 | `plugins.loaded()` -> `{id: Plugin}` | 本次会话已加载的插件 |
 | `plugins.get(id)` -> `Plugin` | 已加载的插件；没加载就报错 |
 | `plugins.discover()` -> `[{id, version, module, path, origin, effects, layers}]` | 能加载的插件，不导入 |
-| `plugins.search_path()` -> `[Path]` | `$BLENDER2DKITS_PLUGIN_PATH` 的文件夹 |
+| `plugins.search_path()` -> `[Path]` | `$BLENDER2DKITS_PLUGIN_PATH` 的文件夹，后面接 `forge.roots()`（项目的 `k2d_local`） |
 | `plugins.owner(effect_id)` -> id 或 `None` | 效果属于哪个插件。内置效果、普通 `fx.register` 的效果是 `None` |
 | `plugins.register_effect(...)`、`plugins.layer(...)`、`plugins.building(...)`、`plugins.tag(...)` | 见第 1 节 |
 | `plugins.record(scene=None)` -> dict | 按场景内容重写 `k2d_plugins` |
@@ -161,7 +162,7 @@ def badge(name, rect, color, z=1):
 
    | 顺序 | 位置 |
    |---|---|
-   | 1 | `$BLENDER2DKITS_PLUGIN_PATH` 的文件夹。同一个 id 有多个版本时，先选和记录版本一样的，否则选第一个文件夹里的 |
+   | 1 | `$BLENDER2DKITS_PLUGIN_PATH` 的文件夹，然后是项目的 `k2d_local`（已登记的，和 .blend 旁边的）。同一个 id 有多个版本时，先选和记录版本一样的，否则选第一个文件夹里的 |
    | 2 | 入口点 `blender2dkits.plugins` |
    | 3 | `sys.path` 上能导入的记录模块名 |
    | 4 | 记录里的文件夹（同一台机器上，文件没挪过） |
@@ -173,6 +174,7 @@ def badge(name, rect, color, z=1):
      - gone_pack 1.0.0 (module 'k2d_gone_pack'; effects: gone_fx; layers: none)
    looked in:
      - $BLENDER2DKITS_PLUGIN_PATH: D:\...\out\empty
+     - project k2d_local folders (forge.use(...), or next to the .blend): none found
      - Python entry points of group 'blender2dkits.plugins': none installed
      - sys.path, for the recorded module name
      - gone_pack: the folder recorded when the scene was saved: D:\...\out\direct (missing)
