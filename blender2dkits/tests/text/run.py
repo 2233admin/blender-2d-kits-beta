@@ -73,7 +73,7 @@ else:
 def render(sc, path):
     core.finalize(sc)                                         # wires the compositor output, as core.render does
     sc.render.filepath = str(path)
-    bpy.ops.render.render(write_still=True, scene=sc.name)
+    core._render_output(sc)
     im = bpy.data.images.load(str(path), check_existing=False)
     a = np.empty(W * H * 4, np.float32)
     im.pixels.foreach_get(a)

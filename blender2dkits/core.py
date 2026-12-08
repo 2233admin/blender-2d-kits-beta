@@ -2457,23 +2457,44 @@ def _finalize(scene=None, tap=None):
 
 def render(scene, frames, out_dir, prefix='F'):
     """Render `frames` (iterable of ints) to out_dir/<prefix>####.png. Returns the list of written paths."""
-    import time
+    return _render(scene, frames, out_dir, prefix, scheduled=True)
+
+
+def _render(scene, frames, out_dir, prefix, scheduled):
+    from . import bake, devices, _render_jobs as jobs
+    devices.setup(scene)
     frames = list(frames)
-    from . import bake
-    bake.ensure(scene, frames)          # no-op unless a layer has a 'bake' effect
+    if scheduled and jobs.controlled():
+        return jobs.render(scene, frames, Path(out_dir), prefix)
+    bake.ensure(scene, frames)
     finalize(scene)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = []
     for f in frames:
-        scene.frame_set(f)
+        jobs.gate(scene.render.engine)
         base = out_dir / f'{prefix}{f:04d}'
-        scene.render.filepath = str(base)
-        t0 = time.perf_counter()
-        bpy.ops.render.render(write_still=True, scene=scene.name)
-        print(f'[blender2dkits] frame {f} {time.perf_counter() - t0:.2f}s', flush=True)
+        _write_frame(scene, f, base)
         paths.append(str(base) + '.png')
     return paths
+
+
+def _render_output(scene, *, animation=False):
+    """Render a prepared scene without altering its compositor, frame range, format or filename."""
+    from . import devices, _render_jobs
+    devices.setup(scene)
+    _render_jobs.gate(scene.render.engine)
+    return bpy.ops.render.render(scene=scene.name, animation=animation, write_still=not animation)
+
+
+def _write_frame(scene, frame, base):
+    import time
+    scene.frame_set(frame)
+    scene.render.filepath = str(base)
+    start = time.perf_counter()
+    result = _render_output(scene)
+    print(f'[blender2dkits] frame {frame} {time.perf_counter() - start:.2f}s', flush=True)
+    return result
 
 
 def save(path):

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+from functools import lru_cache
 import os
 import shutil
 import subprocess
@@ -106,6 +107,29 @@ def build_env() -> dict:
     return env
 
 
+@lru_cache(maxsize=8)
+def supports_qos(exe):
+    result = subprocess.run([str(exe), '--help'], capture_output=True, text=True, errors='replace')
+    return '--qos' in result.stdout
+
+
+def thread_args(env):
+    value = env.get('BLENDER2DKITS_THREADS')
+    if value is None:
+        return []
+    count = int(value)
+    if not 0 <= count <= 1024:
+        raise ValueError('BLENDER2DKITS_THREADS must be in 0..1024')
+    return ['-t', str(count)]
+
+
+def graphics_args(env):
+    name = env.get('BLENDER2DKITS_GPU_BACKEND', '').lower()
+    if name and name not in ('vulkan', 'opengl'):
+        raise ValueError('BLENDER2DKITS_GPU_BACKEND must be vulkan or opengl')
+    return ['--gpu-backend', name] if name else []
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     passthru: list[str] = []
@@ -124,14 +148,23 @@ def main(argv=None) -> int:
     script = Path(args.script).resolve()
     if not script.is_file():
         raise SystemExit(f"script not found: {script}")
-    cmd = [str(exe)] + ([] if args.gui else ["-b"]) + ["--factory-startup", "--python-exit-code", "1"]
+    env = build_env()
+    if script.is_relative_to(REPO/'tests'):
+        env['BLENDER2DKITS_SELFTEST_HINT'] = 'off'
+    else:
+        if __package__:
+            from . import _selftest
+        else:
+            import _selftest
+        _selftest.check(REPO,exe,env)
+    cmd = [str(exe), *thread_args(os.environ), *graphics_args(os.environ)] + ([] if args.gui else ["-b"]) + ["--factory-startup", "--python-exit-code", "1"]
     if args.blend:
         cmd.append(str(Path(args.blend).resolve()))
     cmd += ["-P", str(script), "--", *passthru]
     log_path = Path(args.log) if args.log else script.with_suffix(".log")
 
     t0 = time.perf_counter()
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=build_env())
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
     lines: list[str] = []
     assert proc.stdout is not None
     for raw in proc.stdout:

@@ -35,7 +35,6 @@ def cards(ctx, *, width=16):
 
 layer3d.register_builder('cards', cards)
 sc = core.new_scene('Perspective test', 1, 4, width=112, height=72)
-sc.render.compositor_device = 'CPU'
 sc.render.image_settings.color_mode = 'RGBA'
 cam = layer3d.camera_dolly_zoom([2, 4], [96, 192], lens=36, target=[48, 32, 0])
 opts = dict(camera=cam, samples=1, cache_dir=RUN/'cache', params=dict(width=16))

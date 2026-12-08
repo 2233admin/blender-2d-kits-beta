@@ -122,8 +122,7 @@ After Effects Curves / Resolve Custom Curves / Fusion Color Curves on Blender's 
 
 - Points are `(x, y)` in **0..1** (input, output). Divide 8-bit values by 255. At least two points, distinct x; they are sorted.
   A curve you leave out is the identity.
-- `rgb` is the master curve (node curve C), `r` / `g` / `b` the channel curves. Blender applies **master first, then the channel**:
-  `out = channel(rgb(in))` (tested).
+- `rgb` is the master curve (node curve C), `r` / `g` / `b` the channel curves. Blender 5.3 GPU evaluates `channel(rgb(in))`. The CPU compositor evaluates `rgb(channel(in))`. The original GPU reference maps red 204 to 102, while the same single-node CPU fixture gives 26.
 - Outside the first / last point the curve holds the end value (`extend = 'HORIZONTAL'`), output clipped to 0..1.
 - `interpolation`: `'smooth'` (Blender Auto handles), `'smooth_clamped'` (Auto Clamped: no overshoot), `'linear'` (Vector
   handles: straight segments, exact).

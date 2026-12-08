@@ -533,7 +533,7 @@ tree_jg.links.new(gn_j.outputs["Image"], conv_j.inputs[0])
 (OUT / "sj_grp_direct").mkdir(parents=True, exist_ok=True)
 sc_jg.render.filepath = str(OUT / "sj_grp_direct" / "F0001.png")
 sc_jg.frame_set(1)
-bpy.ops.render.render(write_still=True)
+core._render_output(sc_jg)
 r_sj_grp = core._pixels(OUT / "sj_grp_direct" / "F0001.png")
 check(float(np.abs(r_sj_grp - r_sj).max()) <= 1.0,
       f"standalone CompositorNodeGroup scan_jitter matches fx.scan_jitter (max diff {float(np.abs(r_sj_grp - r_sj).max()):.2f})")

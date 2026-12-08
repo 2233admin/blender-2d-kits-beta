@@ -95,7 +95,7 @@ sc.view_layers[1].use = False
 sc.render.filepath = str(OUT / "partial.png")
 with warnings.catch_warnings(record=True) as caught:
     warnings.simplefilter("always")
-    bpy.ops.render.render(write_still=True, scene=sc.name)
+    core._render_output(sc)
 partial = core.pixels(OUT / "partial.png")
 full = rend(sc, [1], "full_passes")[1]
 different = np.flatnonzero(np.any(partial != full, axis=(0, 2)))

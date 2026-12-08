@@ -99,7 +99,6 @@ core.color_layer('black', (0, 0, W, H), '#000000', z=0)
 dim.layer2d('white', o, fill='#ffffff', z=2)
 ref = core.pixels(core.render(ref_sc, [1], str(RUN / 'ref'))[0])[:, :, 0] / 255.0
 sc = core.new_scene('dim test', 1, 14, W, H, 30)
-sc.render.compositor_device = 'CPU'
 sc.render.image_settings.color_mode = 'RGB'
 core.color_layer('bg', (0, 0, W, H), '#14306a', z=0)
 flat2d = dim.layer2d('star2d', o, fill='#ffffff', z=5)
@@ -148,7 +147,6 @@ print(f'PASS parameters: 60 degree spin width {width(a_spin)} px vs {width(a_res
 
 # ------------------------------------------------------------------ 5 hand-over
 sc = core.new_scene('dim cut', 1, 16, W, H, 30)
-sc.render.compositor_device = 'CPU'
 sc.render.image_settings.color_mode = 'RGB'
 core.color_layer('bg', (0, 0, W, H), '#14306a', z=0)
 old = dim.layer2d('old', o, fill='#ffffff', z=5)

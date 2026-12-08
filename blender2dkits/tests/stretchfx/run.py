@@ -66,7 +66,6 @@ assert 0 < changed_light < changed_heavy, (changed_light, changed_heavy)
 print(f'PASS pixel_stretch presets: light changes {changed_light} px, heavy {changed_heavy} px of {W * H}; explicit keywords win; unknown preset rejected')
 
 sc = core.new_scene('Stretch stack', 1, 3, width=W, height=H)
-sc.render.compositor_device = 'CPU'
 sc.render.image_settings.color_mode = 'RGBA'
 y, x = np.indices((H, W))
 # Distinct row values and a permutation in x expose axis flips and incorrect ordering.

@@ -40,11 +40,13 @@ def suites() -> list[str]:
     return sorted(p.parent.name for p in TESTS.glob("*/run.py"))
 
 
-def hook_command() -> str | None:
+def hook_command(engine="EEVEE") -> str | None:
     if "BLENDER2DKITS_PRE_RENDER_HOOK" in os.environ:
         v = os.environ["BLENDER2DKITS_PRE_RENDER_HOOK"].strip()
         return None if v.lower() in ("", "none", "off") else v
-    return "macair route --light" if shutil.which("macair") else None
+    if shutil.which("macair"):
+        return "macair route" if engine.upper() == "CYCLES" else "macair route --light"
+    return None
 
 
 def wait_for_go(cmd: str) -> tuple[bool, str]:
@@ -115,7 +117,7 @@ def main(argv=None) -> int:
         script = TESTS / n / "run.py"
         r = subprocess.run([sys.executable, str(RUN), str(script), "--log", str(TESTS / n / "run.log")],
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+                           env=dict(os.environ, PYTHONIOENCODING="utf-8", BLENDER2DKITS_SELFTEST_HINT="off"))
         out = (r.stdout or "") + (r.stderr or "")
         status, note = classify(r.returncode, out)
         dt = time.perf_counter() - t0

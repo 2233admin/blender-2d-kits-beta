@@ -13,7 +13,6 @@ assert 'blender2dkits.tracefx' not in sys.modules
 out = Path(sys.argv[sys.argv.index('--') + 1])
 out.mkdir(parents=True, exist_ok=True)
 scene = bpy.context.scene
-scene.render.compositor_device = 'CPU'
 core.render(scene, [1, 3, 5], out)
 assert 'blender2dkits.tracefx' in sys.modules
 (out / 'describe.json').write_text(json.dumps(readback.describe(scene)), encoding='utf-8')

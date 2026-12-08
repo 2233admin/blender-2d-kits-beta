@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""blender2dkits.tracefx & mask.tile_image test suite (procedural assets only, deterministic CPU compositor).
+"""blender2dkits.tracefx & mask.tile_image test suite (procedural assets only).
 
 Run from repo root:  python tools/run.py tests/tracefx/run.py
 """
@@ -41,7 +41,6 @@ def _walk(rows):
 
 def new_scene(name, w=320, h=240, start=1, end=5):
     sc = core.new_scene(name, start, end, w, h)
-    sc.render.compositor_device = 'CPU'
     sc.render.image_settings.color_mode = 'RGBA'
     return sc
 

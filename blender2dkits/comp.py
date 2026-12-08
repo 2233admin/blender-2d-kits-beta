@@ -734,7 +734,7 @@ def _precomp_native(name, build, rect, sw, sh, sub_range, start, offset, speed, 
 
 def _precomp_render(name, build, rect, sw, sh, sub_range, tl, fr, src, z, opacity, blend, effects, blur, soft, pixelate,
                     collection, cache):
-    from . import readback
+    from . import readback, devices
     sc = _scene()
     needed = sorted({p for p in tl.values() if p is not None})
     shown = [f for f, p in tl.items() if p is not None]
@@ -745,7 +745,7 @@ def _precomp_render(name, build, rect, sw, sh, sub_range, tl, fr, src, z, opacit
     try:
         _build_in(sub, build)
         rows = readback.describe(sub)
-        key = hashlib.sha1(json.dumps([BAKE_VERSION, rows, _files_key(before), sw, sh, sub_range, sub.render.engine,
+        key = hashlib.sha1(json.dumps([BAKE_VERSION, rows, _files_key(before), sw, sh, sub_range, sub.render.engine, devices._cache_settings(sub.render.engine),
                                        sc.render.fps, sc.render.fps_base], sort_keys=True, default=str).encode()).hexdigest()[:20]
         folder = cache_dir() / f'pc_{key}'
         missing = [p for p in needed if not cache or not (folder / f'S{p:04d}.png').is_file()]
@@ -753,7 +753,7 @@ def _precomp_render(name, build, rect, sw, sh, sub_range, tl, fr, src, z, opacit
             folder.mkdir(parents=True, exist_ok=True)
             sub.render.image_settings.color_depth = '16'
             with bpy.context.temp_override(scene=sub, view_layer=sub.view_layers[0]):
-                raw = core.render(sub, missing, folder, prefix='R')
+                raw = core._render(sub, missing, folder, 'R', scheduled=False)
             for p, rp in zip(missing, raw):
                 _fix_alpha(rp, folder / f'S{p:04d}.png')
                 os.remove(rp)

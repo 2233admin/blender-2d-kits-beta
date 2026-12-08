@@ -11,3 +11,5 @@ build/
 .venv/
 .DS_Store
 *.blend
+/RENDER_SELFTEST.md
+/render_selftest.json

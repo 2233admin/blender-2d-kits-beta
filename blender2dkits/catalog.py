@@ -33,10 +33,11 @@ MODULES.append('techniques')
 MODULES.append('layout')
 MODULES.append('tracefx')
 MODULES.append('dim')
+MODULES.append('devices')
 
 # Logical packaging only. Keep MODULES in its original catalogue / provider import order.
 TIERS = {
-    'core': ('core', 'blur', 'mask', 'anim', 'framing', 'techniques', 'curves', 'easing', 'sequence', 'fx', 'bake', 'plugins', 'forge', 'readback', 'check'),
+    'core': ('core', 'devices', 'blur', 'mask', 'anim', 'framing', 'techniques', 'curves', 'easing', 'sequence', 'fx', 'bake', 'plugins', 'forge', 'readback', 'check'),
     'effects': ('comp', 'shape', 'grain', 'halftone', 'stretch', 'particles', 'wipes', 'motionfx', 'distortfx',
                 'lookfx', 'gradefx', 'genfx', 'stylefx', 'pathops', 'dissolvefx', 'layout', 'tracefx'),
     'text': ('text',),
@@ -61,6 +62,8 @@ def _signature(fn):
 
 
 def _doc_file(name):
+    if name == 'devices':
+        return 'docs/render.md'
     p = ROOT / 'docs' / f'{name}.md'
     return f'docs/{name}.md' if p.exists() else None
 

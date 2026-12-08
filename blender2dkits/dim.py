@@ -436,25 +436,8 @@ def _animate_socket(socket, keys, curve, convert=lambda v: v):
 
 
 def _use_gpu(scene):
-    """Cycles on the GPU when one exists (OptiX, Metal, CUDA, HIP, oneAPI); BLENDER2DKITS_CYCLES_DEVICE=CPU forces CPU."""
-    import bpy
-    import os
-    if os.environ.get('BLENDER2DKITS_CYCLES_DEVICE', '').upper() == 'CPU':
-        return 'CPU'
-    prefs = bpy.context.preferences.addons['cycles'].preferences
-    for kind in ('OPTIX', 'METAL', 'CUDA', 'HIP', 'ONEAPI'):
-        try:
-            prefs.compute_device_type = kind
-            prefs.get_devices()
-        except (TypeError, RuntimeError):
-            continue
-        gpus = [d for d in prefs.devices if d.type == kind]
-        if gpus:
-            for d in prefs.devices:
-                d.use = d.type == kind
-            scene.cycles.device = 'GPU'
-            return kind
-    return 'CPU'
+    from . import devices
+    return devices.setup(scene)['cycles']
 
 
 def _sky_world(ctx, pal, spots, yaw, yaw_curve, strength):
@@ -623,7 +606,8 @@ def dim_solid(ctx, *, outline, mode='pyramid', thickness=24.0, bulge=70.0, back_
         if denoise:
             c.denoiser = 'OPENIMAGEDENOISE'
         c.seed, c.use_animated_seed = 7, False
-        c.caustics_reflective = c.caustics_refractive = True
+        # No diffuse surface to catch caustics: turning them off leaves the image the same (max 1 code value) and is faster.
+        c.caustics_reflective = c.caustics_refractive = False
     # pivot at the star centre (z = 0); the mesh is measured from the optical axis (rect centre)
     cx, cy = out.center
     pv = np.array([(cx - origin[0]) * S, -(cy - origin[1]) * S, 0.0])
@@ -703,6 +687,7 @@ def default_spots(pal=None):
 
 try:
     from . import layer3d as _layer3d
+    dim_solid.k2d_raw_cycles = True
     _layer3d.register_builder('dim_solid', dim_solid, version=1)
 except ImportError:          # imported outside the package (tests of the pure part)
     pass

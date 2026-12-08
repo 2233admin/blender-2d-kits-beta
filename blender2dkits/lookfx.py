@@ -237,14 +237,16 @@ def _curves_factory(rgb=None, r=None, g=None, b=None, mix=1.0, interpolation='sm
                     "'smooth_clamped' (no overshoot), 'linear' (straight segments)", keyable=False, type='data',
                     normalize=_choice('interpolation', tuple(_CURVE_INTERP)))],
              'After Effects Curves / Resolve Custom Curves / Fusion Color Curves: CompositorNodeCurveRGB on the straight colour, '
-             'points 0..1 (x = input, y = output; 8-bit values / 255). Blender applies the RGB (master) curve first, then the '
-             'channel curve: out_c = channel_c(rgb(in_c)). Outside the first / last point the curve holds the end value.',
+             'points 0..1 (x = input, y = output; 8-bit values / 255). Blender 5.3 GPU applies master then channel. CPU applies '
+             'channel then master. Outside the first / last point the curve holds the end value.',
              factory=_curves_factory)
 def _curves_fx(g, img, p, ctx):
     pts = p['points']
     mix = p['mix']
     if all(c == _IDENT for c in pts) or (_is_num(mix) and mix == 0):
         return img
+    # Keep the original single node. Blender 5.3 CPU applies channel then master,
+    # while GPU applies master then channel. Splitting it changes existing CPU pixels.
     n = g.node('CompositorNodeCurveRGB', 'Curves')
     mp = n.mapping
     mp.extend = 'HORIZONTAL'

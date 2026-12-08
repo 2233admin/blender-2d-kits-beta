@@ -191,7 +191,9 @@ def _bake(path, folder, frames, first, w, h, rect, origin, units_px, camera, cam
     sub = bpy.data.scenes.new('k2d_gltf_tmp')
     try:
         r = sub.render
+        from . import devices, _render_jobs
         r.engine = main.render.engine
+        devices.setup(sub)
         r.resolution_x, r.resolution_y, r.resolution_percentage = w, h, 100
         r.pixel_aspect_x = r.pixel_aspect_y = 1
         r.fps, r.fps_base = main.render.fps, main.render.fps_base          # BEFORE the import: key times = seconds x fps
@@ -264,10 +266,11 @@ def _bake(path, folder, frames, first, w, h, rect, origin, units_px, camera, cam
             sub.camera = co
         folder.mkdir(parents=True, exist_ok=True)
         for f in frames:
+            _render_jobs.gate(r.engine)
             r.filepath = str(folder / f'F{f:04d}')
             with bpy.context.temp_override(scene=sub, view_layer=sub.view_layers[0]):
                 sub.frame_set(f - first)
-                bpy.ops.render.render(write_still=True, scene=sub.name)
+                core._render_output(sub)
     finally:
         bpy.data.scenes.remove(sub)
         _clean_new(before)
@@ -299,7 +302,7 @@ def gltf_layer(name, path, rect=None, frames=None, units_px=100.0, origin=None, 
     Returns a `core.Layer` (kind 'gltf', `k2d_source` = JSON of these parameters + the file hash); `layer.bake` =
     ``{'folder', 'rendered', 'cached', 'frames'}``."""
     import bpy
-    from . import core, glsl, sequence
+    from . import core, devices, glsl, sequence
     if camera not in CAMERAS:
         raise ValueError(f'camera must be one of {CAMERAS}')
     path = Path(path)
@@ -317,7 +320,7 @@ def gltf_layer(name, path, rect=None, frames=None, units_px=100.0, origin=None, 
     fhash = _file_hash(path)
     fps = sc.render.fps / (sc.render.fps_base or 1.0)
     key = hashlib.sha1(json.dumps([BAKE_VERSION, fhash, units_px, origin, camera, camera_name, rect, w, h, fps, first, unlit,
-                                   samples, sc.render.engine, fr[0], fr[-1]]).encode()).hexdigest()[:20]
+                                   samples, sc.render.engine, devices._cache_settings(sc.render.engine), fr[0], fr[-1]]).encode()).hexdigest()[:20]
     folder = cache_dir() / f'gltf_{key}'
     missing = [f for f in fr if not (folder / f'F{f:04d}.png').is_file()]
     if missing:

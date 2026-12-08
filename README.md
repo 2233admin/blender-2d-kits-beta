@@ -1,6 +1,6 @@
 # Blender 2D Kits (Internal Beta) + OneShot Cut-In Studio
 
-本仓库为整合全部已合并特性（原开发仓 PR #1–#24）与 **小白 OneShot Cut-In 工作区** 的独立内测快照。
+本仓库为整合全部已合并特性（原开发仓 PR #1–#25）与 **小白 OneShot Cut-In 工作区** 的独立内测快照。
 
 ## 目录结构
 
@@ -12,7 +12,8 @@
 1. 准备 **Blender 5.3+**（将 `blender` 加入 `PATH`，或设置环境变量 `BLENDER_EXE`）与 **Python 3.11+**（安装 `numpy`、`pillow`、`opencv-python`、`scipy`），如需 HTML/SVG 分层渲染本机需安装 Edge 或 Chrome。
 2. 如需 4K AI 精抠，设置环境变量 `SAM2_PYTHON`、`SAM2_CKPT`、`VITMATTE_PYTHON`、`VITMATTE_DIR` 指向你的本地权重环境。
 3. 在 `oneshot-studio/assets/fonts/` 放入自备合规无衬线/展示字体，在 `oneshot-studio/inputs/` 放入素材原帧或片段。
-4. 运行自检：
+4. 第一次渲染前，在 `blender2dkits/` 里跑一次渲染自测（约 4 分钟，显卡要空闲）：`python tools/farm.py selftest`。结果写在 `blender2dkits/RENDER_SELFTEST.md`，只属于这台机器、不进 git。以后出片统一用 `python tools/farm.py run 你的脚本.py`，它按自测结果决定开几个进程、用哪种显卡接口。详见 `blender2dkits/AGENTS.md` 和 `blender2dkits/docs/render.md`。
+5. 运行自检：
 
 ```powershell
 python -B -m unittest discover -s blender2dkits/tests -p "test_oneshot_workflow*.py" -v

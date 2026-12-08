@@ -324,8 +324,9 @@ def measure_sigma(build, size=1024, channel=0, axis="x", premultiplied_alpha=Fal
         src.image = img
         go = tree.nodes.new("NodeGroupOutput")
         tree.links.new(build(tree, src.outputs["Image"]), go.inputs["Image"])
+        from . import core
         r.filepath = path
-        bpy.ops.render.render(write_still=True, scene=sc.name)
+        core._render_output(sc)
         out = bpy.data.images.load(path)
         out.colorspace_settings.name = "Non-Color"
         arr = np.array(out.pixels[:], dtype=np.float64).reshape(h, w, 4)

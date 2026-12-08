@@ -7,11 +7,13 @@ import json
 import math
 import os
 import tempfile
+import time
 from pathlib import Path
 
 __all__ = ['scene_layer', 'register_builder', 'camera_dolly_zoom', 'camera_zoom', 'volume_cloud',
            'glass_panel', 'water_surface', 'light_over_art']
 
+_DEFAULT_CYCLES_SAMPLES = 32
 _BUILDERS = {}
 
 
@@ -468,6 +470,7 @@ def _digest(data):
 
 def _render_missing(main, build, spec, missing):
     import bpy
+    from . import core, devices, _render_jobs
     from .tools.run_all import hook_command, wait_for_go
 
     before = set(bpy.data.user_map())
@@ -492,29 +495,35 @@ def _render_missing(main, build, spec, missing):
         r.image_settings.color_mode, r.image_settings.color_depth = 'RGBA', '8'
         sub.view_settings.view_transform, sub.view_settings.look = 'Standard', 'None'
         ctx = _Context(sub, spec['rect'])
-        hook = hook_command()
+        hook = hook_command(engine)
         with bpy.context.temp_override(scene=sub, view_layer=sub.view_layers[0]):
             sub.frame_set(sub.frame_start)
             _camera(ctx, **spec['camera'])
             build(ctx, **spec['params'])
+            devices.setup(sub)
             clip_limits = None
             if build is light_over_art:
                 cam = sub.camera.data
                 clip_limits = cam.clip_start, cam.clip_end
             with tempfile.TemporaryDirectory(dir=missing[0][1].parent) as stage:
                 temp = Path(stage) / 'render.png'
+                checked = None
                 for frame, dest in missing:
-                    if hook:
+                    # The pre-render GPU gate can take 1-3 s; asking before every frame doubled the bake time.
+                    # Ask before the first frame and then at most every BLENDER2DKITS_HOOK_EVERY seconds (default 30).
+                    if hook and (checked is None or time.time() - checked > float(os.environ.get('BLENDER2DKITS_HOOK_EVERY', 30))):
                         ok, why = wait_for_go(hook)
                         if not ok:
                             raise RuntimeError(why)
+                        checked = time.time()
+                    _render_jobs.gate(r.engine)
                     sub.frame_set(frame)
                     if ctx._art_lamps:
                         _prepare_art_frame(ctx, clip_limits)
                     for obj, builder in ctx._framing_checks:
                         _check_mesh_view(sub, obj, builder)
                     r.filepath = str(temp)
-                    result = bpy.ops.render.render(write_still=True, scene=sub.name)
+                    result = core._render_output(sub)
                     if 'FINISHED' not in result or not temp.is_file():
                         raise RuntimeError(f'3D render failed at frame {frame}: {result}')
                     temp.replace(dest)
@@ -531,6 +540,7 @@ def scene_layer(name, rect, build, *, params=None, frames=None, engine='EEVEE', 
                 camera=None, film_transparent=True, cache=True, cache_dir=None, cache_token=None,
                 z=1, opacity=1, blend='normal', effects=None, collection=None, blur=None, soft=None):
     """Bake selected scene frames as a sequence. build is a registered name or build(ctx, **params)."""
+    from . import devices
     import bpy
     from . import bake, glsl, sequence
 
@@ -544,7 +554,7 @@ def scene_layer(name, rect, build, *, params=None, frames=None, engine='EEVEE', 
     if engine not in ('EEVEE', 'CYCLES'):
         raise ValueError("engine must be 'EEVEE' or 'CYCLES'")
     if samples is None:
-        samples = 16 if engine == 'EEVEE' else 32
+        samples = 16 if engine == 'EEVEE' else _DEFAULT_CYCLES_SAMPLES
     if type(samples) is not int or samples < 1:
         raise ValueError('samples must be a positive integer')
     if isinstance(build, str):
@@ -578,8 +588,13 @@ def scene_layer(name, rect, build, *, params=None, frames=None, engine='EEVEE', 
         except (AttributeError, TypeError, ValueError):
             cache = False
     spec = json.loads(json.dumps(spec, allow_nan=False))
+    device_key = devices._cache_settings(spec['engine'])
+    if spec['engine'] == 'CYCLES' and getattr(fn, 'k2d_raw_cycles', False):
+        # A raw Cycles pass never evaluates EEVEE or compositor nodes. Reuse that
+        # bake when the downstream 2D compositor profiles another graphics backend.
+        device_key = [os.getenv('BLENDER2DKITS_DEVICE', os.getenv('BLENDER2DKITS_CYCLES_DEVICE','GPU'))]
     digest = _digest([1, bpy.app.version, spec, version, bake._code_hash(getattr(fn, '__func__', fn)), captured, image_hash,
-                      main.frame_start, main.frame_end, main.render.fps, main.render.fps_base])
+                      main.frame_start, main.frame_end, main.render.fps, main.render.fps_base, device_key])
     root = Path(cache_dir or os.getenv('BLENDER2DKITS_LAYER3D_CACHE') or
                 Path(tempfile.gettempdir()) / 'blender2dkits_layer3d').resolve()
     root.mkdir(parents=True, exist_ok=True)

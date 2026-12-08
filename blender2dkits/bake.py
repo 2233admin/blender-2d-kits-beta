@@ -172,8 +172,16 @@ def _unpremultiply(p):
 def _link_or_copy(src, dst):
     try:
         os.link(src, dst)
+    except FileExistsError:
+        return
     except OSError:
-        shutil.copyfile(src, dst)
+        tmp = dst.with_name(f'.{dst.name}.{os.getpid()}.tmp')
+        try:
+            shutil.copyfile(src, tmp)
+            if not dst.is_file():
+                tmp.replace(dst)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def _sequence(results, tag):
@@ -182,11 +190,13 @@ def _sequence(results, tag):
     Blender's image cache can never show a stale file. Returns (folder, first frame, last frame)."""
     fs, fe = min(results), max(results)
     d = cache_dir() / 'seq' / _h(json.dumps(sorted(results.items())), tag, size=10)
-    if not (d.is_dir() and len(list(d.iterdir())) == len(results)):
-        shutil.rmtree(d, ignore_errors=True)
-        d.mkdir(parents=True)
-        for f, key in results.items():
-            _link_or_copy(_store(key), d / f'{f - fs + 1:06d}.png')
+    # Concurrent workers and retries can finish the same immutable sequence.
+    # Publish individual missing links without removing a directory in use by Blender.
+    d.mkdir(parents=True, exist_ok=True)
+    for f, key in results.items():
+        dest = d / f'{f - fs + 1:06d}.png'
+        if not dest.is_file():
+            _link_or_copy(_store(key), dest)
     return d, fs, fe
 
 
@@ -272,6 +282,7 @@ def _bake_effect(sc, o, idx, spec, frames, stats):
     code = _code_hash(spec.builder)
     tapdir = cache_dir() / 'tap' / str(os.getpid())
     tapdir.mkdir(parents=True, exist_ok=True)
+    from . import _render_jobs
     core._finalize(sc, tap=(o.name, idx))
     r = sc.render
     ims = r.image_settings
@@ -280,12 +291,13 @@ def _bake_effect(sc, o, idx, spec, frames, stats):
     results = {}
     try:
         for f in frames:
+            _render_jobs.gate(r.engine)
             sc.frame_set(f)
             params = _params_at(o, idx, spec, f)
             t0 = time.perf_counter()
             base = tapdir / f't{f}'
             r.filepath = str(base)
-            bpy.ops.render.render(write_still=True, scene=sc.name)
+            core._render_output(sc)
             exr = Path(str(base) + '.exr')
             pre = _read_exr(exr)
             exr.unlink()
@@ -335,6 +347,8 @@ def ensure(scene=None, frames=None):
     last_stats = stats
     if not frames:
         return stats
+    from . import devices
+    devices.setup(sc)
     keep = sc.frame_current
     try:
         for o, idx, spec in items:

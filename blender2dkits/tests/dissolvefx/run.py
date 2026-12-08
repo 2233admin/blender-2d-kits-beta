@@ -41,6 +41,7 @@ def compare(label, got, expected):
 
 def scene(label, start=1, end=5):
     sc = core.new_scene(label, start, end, width=W, height=H, fps=24)
+    # The CPU texture-repeat reference has a one-code-value tolerance.
     sc.render.compositor_device = 'CPU'
     sc.render.image_settings.color_mode = 'RGBA'
     return sc

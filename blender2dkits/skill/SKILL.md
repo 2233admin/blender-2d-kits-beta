@@ -9,7 +9,9 @@ description: 用 Blender 2D Kits for Agent（Python 包 blender2dkits）在原�
 
 ## 0. 开始之前
 
-- Blender 5.3，后台运行。用 `python tools/run.py 你的脚本.py`，它会找到 Blender，执行 `blender -b --factory-startup --python-exit-code 1 -P 你的脚本.py`。全部测试用 `python tools/run_all.py`（`--only a,b` 只跑几组，`--list` 列出所有组）。
+- 渲染默认只用 N 卡（3D 光追走 OptiX/CUDA，2D 和合成走显卡）；CPU 渲染代码保留但默认不用，只在没有 N 卡时兜底，未调优。
+- 首次使用先跑 `python tools/farm.py selftest`，以后每次渲染前读插件根目录的 [RENDER_SELFTEST.md](../RENDER_SELFTEST.md)，见 [AGENTS.md](../AGENTS.md)。
+- 用户和代理出片统一运行 `python tools/farm.py run 场景.py`，由调度器选择单进程或多进程。测试和开发才使用 `tools/run.py`。详见 [Smart rendering](../docs/render.md)。
 - 渲染前的钩子：`run_all.py` 每组开跑前会调用环境变量 `BLENDER2DKITS_PRE_RENDER_HOOK` 里的命令：退出码 0 才开渲，非 0 就隔一会儿再问，可以用来等显卡空出来。`--no-hook` 关掉。
 - `--factory-startup` 不会读用户的插件目录，所以脚本第一行要把**包含 `blender2dkits/` 的那个文件夹**加进 `sys.path`（例子里都写好了）。
 - 贴图文字依赖 Node 的 sharp（找不到时设 `BLENDER2DKITS_SHARP`），字体用机器上装好的（额外目录设 `BLENDER2DKITS_FONT_DIRS`）。工具包不带字体。`text.missing_requirements()` 告诉你缺什么。细节见 `docs/text.md`。
