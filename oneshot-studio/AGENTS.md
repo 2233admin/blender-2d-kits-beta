@@ -25,23 +25,24 @@
 
 | 入口 | 用途 |
 | --- | --- |
-| `.venv/Scripts/python.exe` | 运行规划、抠图桥接、共享时间轨动效、选稿对照与快扫/静帧检查 |
+| 本区 `.venv` 的 Python（激活后直接用 `python`） | 运行规划、抠图桥接、共享时间轨动效、选稿对照与快扫/静帧检查 |
 | `env_bootstrap.py` | Blender 5.3 脚本开头调用 `env_bootstrap.bootstrap()`，优先加载仓库根 `../blender2dkits` |
 | `tools/run_ai_matte.py` | 4K 原生无光圈 AI 三层抠图（本机 CUDA `SAM2.1` + `ViTMatte` + 物理去光圈，默认 5px trimap 与含下摆/腿靴的 5 格 100% 核图） |
 | `tools/render_html_layer.py` | 无头 HTML/SVG 转透明 RGBA 分层渲染器（支持 `--supersample 2`、跨界反色排版与可变字重，声明 `source_html` 后直通全量 QA） |
 | `tools/motion_draft_helper.py` | 共用 `plan.json` 锚点与时间轨（含遮罩擦除、旋转、混合模式、非线性缓动与刚体编组），输出三状态分镜、timed MP4 与 `--compare-draft` 选稿对照条 |
 | `tools/run_static_qa_bundle.py` | 灵活快扫（`--fast` / `--checks`，含 HTML/SVG 源码直扫、实心外沿背景渗入 `solid_rim_bleed`、高光与平涂密度）与完整静帧四态缺陷单（支持 `srgb8_straight_over` / `srgb8_layered` / `blender_native`、占位文案、武器粘连、动效裁字/错峰与 `qa_zoom_100pct.png`） |
 | `assets/fonts/` | 本区预装 10 个合规字体文件（含 `Inter`、`OPlusSans3`、`DINishExpanded`、`Barlow`、`NotoSansSC`、`Bahnschrift`） |
-| `skills/oneshot-cutin/SKILL.md` | 自动制作入口（关联 `../blender2dkits/workflows/oneshot_cutin/SKILL.md` 共享流程，并与 `.claude/skills/` 镜像同步） |
+| `skills/oneshot-cutin/SKILL.md` | 自动制作入口（关联 `../blender2dkits/workflows/oneshot_cutin/SKILL.md` 共享流程；`.claude/skills/` 与 `skills/blender2dkits/` 都由 `tools/sync_skills.py` 生成，改源文件后跑一次，别手改副本） |
 | `skills/oneshot-cutin/references/` | `composition_grammar_examples.md`（+ 6 解法图鉴）、`craft_pitfalls.md`（按症状查） |
 
 ## 4. 启动自检命令
 
-```powershell
-Set-Location oneshot-studio
-$env:PYTHONPATH = ''
-.\.venv\Scripts\python.exe -B -c "from blender2dkits.workflows.oneshot_cutin import plan_cutin_spec, validate_spec; print(validate_spec(plan_cutin_spec()))"
-.\.venv\Scripts\python.exe -B -m unittest discover -s ../blender2dkits/tests -p test_oneshot_workflow_and_gates.py -v
-.\.venv\Scripts\python.exe -B -m unittest tools/test_motion_draft_helper.py tools/test_studio_tools.py -v
+先激活本区 `.venv`（Windows：`.venv\Scripts\activate`；macOS / Linux：`source .venv/bin/activate`），下面命令三个平台通用。`-E` 让 Python 忽略外部的 `PYTHONPATH`，作用同以前的 `$env:PYTHONPATH = ''`。
+
+```sh
+cd oneshot-studio
+python -B -E -c "from blender2dkits.workflows.oneshot_cutin import plan_cutin_spec, validate_spec; print(validate_spec(plan_cutin_spec()))"
+python -B -E -m unittest discover -s ../blender2dkits/tests -p test_oneshot_workflow_and_gates.py -v
+python -B -E -m unittest tools/test_motion_draft_helper.py tools/test_studio_tools.py -v
 blender -b --factory-startup --python-exit-code 1 --python-expr "import os, sys; sys.dont_write_bytecode = True; sys.path.insert(0, os.getcwd()); import env_bootstrap; env_bootstrap.bootstrap(); import blender2dkits.core as core; print(core.__file__)"
 ```

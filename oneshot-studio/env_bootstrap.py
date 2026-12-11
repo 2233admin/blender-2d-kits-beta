@@ -14,7 +14,6 @@ def bootstrap(include_venv=False, font_dirs=None):
     elif (root / "assets" / "fonts").is_dir():
         os.environ.setdefault("BLENDER2DKITS_FONT_DIRS", str(root / "assets" / "fonts"))
     if include_venv:
-        for rel in (".venv/Lib/site-packages", ".venv/lib"):
-            p = root / rel
+        for p in [root / ".venv/Lib/site-packages", *sorted((root / ".venv/lib").glob("python*/site-packages"))]:
             if p.is_dir() and str(p) not in sys.path:
                 sys.path.append(str(p))
