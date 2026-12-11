@@ -44,7 +44,7 @@ description: 用 Blender 2D Kits for Agent（Python 包 blender2dkits）在原�
 
 - **改之前先读场景**：`readback.describe(sc)` 把现有图层、效果栈、蒙版、关键帧和缓动列成数据，`print(readback.describe_text(sc))` 出一张表。接手别人的场景或人手调过的 .blend 时，先看它再动手。见 `docs/readback.md`。
 
-- **复刻先看图，再看数**：用 `review` 出关键帧并排图和盲审包，再查 M1–M9 的不通过项。见 [docs/review.md](../docs/review.md)。
+- **复刻先看图，再看数**：用 `review` 出关键帧并排图和盲审包，再查 M1–M9 的不通过项。见 [docs/review.md](../../../blender2dkits/docs/review.md)。
 
 - **用 `check.Report` 记账**：每一项检查打印一行 PASS/FAIL，最后 `r.exit()` 汇总并按结果设退出码，还能写 JSON。
   ```python
@@ -113,7 +113,7 @@ description: 用 Blender 2D Kits for Agent（Python 包 blender2dkits）在原�
 | 曲线预设库：`curve=` 收 `pop`、`settle`、`snappy` 等动效预设、Penner 全套、AE Easy Ease、Blender 原生回弹/弹跳/弹性；看曲线、换算 AE 速度和影响度 | `curve='pop'`、`curve='bounce-out'`、`curves.preview_png`、`curves.describe`、`curves.ae_ease` | `docs/curves.md` |
 | `loopIn`、抖动镜头（Fusion Shake）、父子绑定（AE 拾取父级） | `anim.loop(..., before=)`、`anim.shake`、`anim.parent` | `docs/anim.md` |
 | 转场划像：线性、径向（时钟）、百叶窗、光圈、块溶解、渐变擦除 | `fx.linear_wipe(completion, angle, feather)` 等，`completion` 0..100 打关键帧，组和调整图层上也能用 | `docs/wipes.md` |
-| 纹理溶解、烧纸、水墨消散 | `dissolvefx.dissolve_layer(layer, dissolve_tex=tex)`，给返回的 handle 打 threshold 关键帧 | [docs/dissolvefx.md](../docs/dissolvefx.md) |
+| 纹理溶解、烧纸、水墨消散 | `dissolvefx.dissolve_layer(layer, dissolve_tex=tex)`，给返回的 handle 打 threshold 关键帧 | [docs/dissolvefx.md](../../../blender2dkits/docs/dissolvefx.md) |
 | 光学硫酸纸、毛细渗墨、无白边提墨、双面背印与全息 HUD | `tracefx`：`fx.trace_paper`、`fx.ink_bleed`、`fx.ink_extract`、`tracefx.trace_sheet`、`tracefx.holographic_hud` | `docs/tracefx.md` |
 | 局部多通道窥视窗（X 光、热成像、线框、45° 网点、点阵、ASCII、故障切片） | `kits.inspection_boxes`：`compose_inspection_boxes` 及 13 种独立 `look_*` / `compute_tri_edge` 算子 | `docs/kits_inspection_boxes.md` |
 | 测绘与分析工业 FUI 构成（呼吸网格、等高线、轨道环、压阵黑圆、3D 线框、波形节点） | `kits.analytical_grid`：`render_ortho_local_grid`、`build_topo_contour_field`、`draw_fui_node_callouts` 等 | `docs/kits_analytical_grid.md` |
@@ -205,7 +205,7 @@ description: 用 Blender 2D Kits for Agent（Python 包 blender2dkits）在原�
 
 ## Recreate a reference shot
 
-Follow the [recreation workflow](../docs/recreation-workflow.md) in order.
+Follow the [recreation workflow](../../../blender2dkits/docs/recreation-workflow.md) in order.
 
 1. Before building, run `review.breakdown` on the requested reference range. Inspect every mandatory frame and tile at 1:1, then record the items actually viewed with `review.mark_viewed`. Require `python tools/review.py breakdown PACKET --check` to pass.
 2. Measure the layers and map the techniques with `translate.explain`. Run `review.asset_check` on every generated or matted asset before compositing it.
@@ -217,5 +217,5 @@ Follow the [recreation workflow](../docs/recreation-workflow.md) in order.
 
 1. For pass 1, spawn a fresh subagent with the images in `blind/pairs/` and the prompt only. Have them return an annotated `blind/pass1/REPORT.md` and `elements.json` in that folder.
 2. As the main agent, run the measurement challenge by rerunning review. Compare pass 1 against each pair’s `subjects.json`. Send the list of contradictory claims, the native image pair and the `subjects` tool back to the **same subagent**.
-3. In pass 2 the reviewer runs `python -m blender2dkits.review subjects A.png B.png --out DIR`, inspects the masks and numbered overlay, and derives every geometric claim from a named mask. They return `blind/pass2/elements.json` and the challenge-bound checklist record with their ID and verbatim report. Never write the blind field yourself. See [the schemas and workflow](../docs/review.md#visual-analysis-workflow).
+3. In pass 2 the reviewer runs `python -m blender2dkits.review subjects A.png B.png --out DIR`, inspects the masks and numbered overlay, and derives every geometric claim from a named mask. They return `blind/pass2/elements.json` and the challenge-bound checklist record with their ID and verbatim report. Never write the blind field yourself. See [the schemas and workflow](../../../blender2dkits/docs/review.md#visual-analysis-workflow).
 4. On a reference frame (F0042), pass 1 called the reference star “asymmetric.” Its measured eight tips have regular 45° spacing (SD 3.4°) and a left/right mirror IoU of 0.678. The vertical pair is longer. In the prototype, anchor the shell to the white core and inspect both outlined layers: eight outer tips and eight inner tips rotated 18–23°, sixteen in total. Check tip spacing, tip lengths and silhouette symmetry separately.

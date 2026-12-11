@@ -24,6 +24,9 @@ _BROWSER_CANDIDATES = (
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
 )
 
 
@@ -31,7 +34,7 @@ def find_headless_browser() -> str:
     for cand in _BROWSER_CANDIDATES:
         if cand and Path(cand).is_file():
             return str(Path(cand))
-    for name in ("msedge", "chrome", "chromium", "chromium-browser", "google-chrome"):
+    for name in ("msedge", "microsoft-edge", "chrome", "chromium", "chromium-browser", "google-chrome", "google-chrome-stable"):
         found = shutil.which(name)
         if found:
             return found

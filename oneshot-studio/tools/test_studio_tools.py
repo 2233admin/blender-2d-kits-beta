@@ -1330,5 +1330,12 @@ class LegacyBundleTests(StudioCase):
         self.assertTrue((self.tmp / "qa_zoom_100pct.png").is_file())
 
 
+class SkillCopyTests(unittest.TestCase):
+    def test_skill_copies_match_sources(self):
+        import sync_skills
+        problems = sync_skills.stale(sync_skills.plan())
+        self.assertEqual(problems, [], "run: python tools/sync_skills.py")
+
+
 if __name__ == "__main__":
     unittest.main()

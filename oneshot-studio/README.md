@@ -11,12 +11,13 @@
 
 ## 常用自检与工具命令
 
-```powershell
-Set-Location oneshot-studio
-$env:PYTHONPATH = ''
-.\.venv\Scripts\python.exe -B tools/run_ai_matte.py --help
-.\.venv\Scripts\python.exe -B tools/motion_draft_helper.py --help
-.\.venv\Scripts\python.exe -B tools/run_static_qa_bundle.py --help
-.\.venv\Scripts\python.exe -B -m unittest discover -s ../blender2dkits/tests -p test_oneshot_workflow_and_gates.py -v
-.\.venv\Scripts\python.exe -B -m unittest tools/test_motion_draft_helper.py tools/test_studio_tools.py -v
+先激活本区 `.venv`（Windows：`.venv\Scripts\activate`；macOS / Linux：`source .venv/bin/activate`），下面命令三个平台通用。`-E` 让 Python 忽略外部的 `PYTHONPATH`，作用同以前的 `$env:PYTHONPATH = ''`。
+
+```sh
+cd oneshot-studio
+python -B -E tools/run_ai_matte.py --help
+python -B -E tools/motion_draft_helper.py --help
+python -B -E tools/run_static_qa_bundle.py --help
+python -B -E -m unittest discover -s ../blender2dkits/tests -p test_oneshot_workflow_and_gates.py -v
+python -B -E -m unittest tools/test_motion_draft_helper.py tools/test_studio_tools.py -v
 ```
